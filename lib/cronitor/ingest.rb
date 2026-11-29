@@ -49,7 +49,7 @@ module Cronitor
           project_id = path
         end
 
-        url = "#{parsed.scheme}://#{netloc}#{prefix}/api/#{project_id}/envelope/"
+        url = "#{parsed.scheme}://#{netloc}#{prefix}/e"
         public_dsn = "#{parsed.scheme}://#{parsed.user}@#{netloc}#{prefix}/#{project_id}"
         [parsed.user, url, public_dsn]
       rescue URI::InvalidURIError, ArgumentError

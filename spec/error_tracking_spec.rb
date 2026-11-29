@@ -7,7 +7,7 @@ require 'stringio'
 
 RSpec.describe 'Cronitor Error Tracking' do
   let(:test_dsn) { 'https://ing_test123@cronitor.link/1' }
-  let(:envelope_url) { 'https://cronitor.link/api/1/envelope/' }
+  let(:envelope_url) { 'https://cronitor.link/e' }
   let(:test_api_key) { 'rest_api_key_123' }
 
   around do |example|
@@ -51,31 +51,31 @@ RSpec.describe 'Cronitor Error Tracking' do
   describe 'DSN parsing' do
     it 'parses a standard DSN' do
       expect(Cronitor::Ingest.parse_dsn('https://ing_abc123@cronitor.link/1')).to eq(
-        ['ing_abc123', 'https://cronitor.link/api/1/envelope/', 'https://ing_abc123@cronitor.link/1']
+        ['ing_abc123', 'https://cronitor.link/e', 'https://ing_abc123@cronitor.link/1']
       )
     end
 
     it 'ignores trailing slashes' do
       expect(Cronitor::Ingest.parse_dsn('https://ing_abc123@cronitor.link/42/')).to eq(
-        ['ing_abc123', 'https://cronitor.link/api/42/envelope/', 'https://ing_abc123@cronitor.link/42']
+        ['ing_abc123', 'https://cronitor.link/e', 'https://ing_abc123@cronitor.link/42']
       )
     end
 
     it 'supports custom host and port' do
       expect(Cronitor::Ingest.parse_dsn('http://dev_key@localhost:9100/1')).to eq(
-        ['dev_key', 'http://localhost:9100/api/1/envelope/', 'http://dev_key@localhost:9100/1']
+        ['dev_key', 'http://localhost:9100/e', 'http://dev_key@localhost:9100/1']
       )
     end
 
     it 'strips optional secret from public DSN' do
       expect(Cronitor::Ingest.parse_dsn('https://pub_key:secret@cronitor.link/42')).to eq(
-        ['pub_key', 'https://cronitor.link/api/42/envelope/', 'https://pub_key@cronitor.link/42']
+        ['pub_key', 'https://cronitor.link/e', 'https://pub_key@cronitor.link/42']
       )
     end
 
     it 'defaults missing project path to 1' do
       expect(Cronitor::Ingest.parse_dsn('https://ing_abc123@cronitor.link')).to eq(
-        ['ing_abc123', 'https://cronitor.link/api/1/envelope/', 'https://ing_abc123@cronitor.link/1']
+        ['ing_abc123', 'https://cronitor.link/e', 'https://ing_abc123@cronitor.link/1']
       )
     end
 
