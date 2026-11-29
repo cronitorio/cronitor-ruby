@@ -65,12 +65,13 @@ monitor.ping(state: 'complete', metrics: {count: 1000, error_count: 17})
 
 Cronitor captures exceptions and messages natively and sends them from a background thread, so your application is not blocked or interrupted by the network: requests time out after 5 seconds, transport failures are logged as warnings, and capture methods never raise into your code.
 
-Configure `Cronitor.dsn` (or the `CRONITOR_DSN` environment variable) using the DSN from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`:
+Configure `Cronitor.ingest_key` using the ingest key from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`. `Cronitor.ingest_url` is optional and defaults to `https://cronitor.link`. Envelopes are posted to `/e`:
 
 ```ruby
 require 'cronitor'
 
-Cronitor.dsn = 'https://<ingest_key>@cronitor.link/1' # or CRONITOR_DSN
+Cronitor.ingest_key = '<ingest_key>'
+# Cronitor.ingest_url = 'https://cronitor.link' # optional
 Cronitor.environment = 'production'                   # optional, or CRONITOR_ENVIRONMENT
 Cronitor.release = '5.4.0'                            # optional, or CRONITOR_RELEASE
 ```
@@ -105,13 +106,13 @@ monitor.capture_exception # inside a rescue block, defaults to the current excep
 monitor.capture_message('Import finished with warnings', level: 'warning')
 ```
 
-`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.dsn` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a String or an Array of strings for custom grouping.
+`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a String or an Array of strings for custom grouping.
 
 Queued events are flushed automatically at process exit. Call `Cronitor.flush(timeout: 2.0)` to flush earlier, for example at the end of a short-lived worker or serverless handler.
 
 ### Exceptions inside `Cronitor.job`
 
-When a block passed to `Cronitor.job` raises an exception, Cronitor sends a best-effort `fail` ping, captures an unhandled exception event (when `Cronitor.dsn` is configured and auto-capture is enabled) bound to the same monitor key and series, and continues to re-raise the original exception.
+When a block passed to `Cronitor.job` raises an exception, Cronitor sends a best-effort `fail` ping, captures an unhandled exception event (when `Cronitor.ingest_key` is configured and auto-capture is enabled) bound to the same monitor key and series, and continues to re-raise the original exception.
 
 Auto-capture defaults to `true`. Turn it off globally or per call:
 
@@ -136,11 +137,11 @@ Cronitor.api_key = 'api_key_123'
 
 # Create and manage Error Apps
 app = Cronitor::ErrorApp.create(name: 'Billing API')
-puts "#{app.key} #{app.dsn}"
+puts "#{app.key} #{app.ingest_key} #{app.ingest_url}"
 
 apps = Cronitor::ErrorApp.list(page: 1, page_size: 50)
 app.update(name: 'Payments API')
-app.rotate_key # refreshes app.dsn; old DSN stops working immediately
+app.rotate_key # refreshes app.ingest_key; the old key stops working immediately
 app.delete
 
 # Query and triage Error Groups
@@ -151,17 +152,6 @@ group.update(status: 'resolved', env: 'production')
 
 events = group.events(env: 'production', limit: 25)
 event = group.event(events['data'].first['event_id'])
-```
-
-### Already using the Sentry SDK?
-
-Cronitor accepts the Sentry envelope wire format, so `sentry-ruby` works with the same Error App DSN. Bind events to a monitor with a tag:
-
-```ruby
-Sentry.init do |config|
-  config.dsn = 'https://<ingest_key>@cronitor.link/1'
-end
-Sentry.set_tags('cronitor.monitor' => 'nightly-job')
 ```
 
 ## Configuring Monitors
@@ -336,7 +326,7 @@ require 'cronitor'
 Cronitor.api_key = 'apiKey123'
 Cronitor.api_version = '2020-10-01'
 Cronitor.environment = 'cluster_1_prod'
-Cronitor.dsn = 'https://<ingest_key>@cronitor.link/1' # or ENV['CRONITOR_DSN']
+Cronitor.ingest_key = '<ingest_key>'
 Cronitor.release = '5.4.0' # or ENV['CRONITOR_RELEASE']
 Cronitor.capture_exceptions = true # default true; controls Cronitor.job auto-capture
 

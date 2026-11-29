@@ -140,8 +140,12 @@ module Cronitor
       @data = value.nil? ? nil : Cronitor.symbolize_keys(value)
     end
 
-    def dsn
-      data[:dsn]
+    def ingest_key
+      data[:ingest_key]
+    end
+
+    def ingest_url
+      data[:ingest_url]
     end
 
     def name

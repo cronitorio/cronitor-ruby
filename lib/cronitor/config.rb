@@ -10,7 +10,7 @@ module Cronitor
 
   class << self
     attr_accessor :api_key, :api_version, :environment, :logger, :config, :timeout, :ping_timeout,
-                  :auto_discover_sidekiq, :telemetry_domain, :dsn, :release, :capture_exceptions
+                  :auto_discover_sidekiq, :telemetry_domain, :dsn, :ingest_key, :ingest_url, :release, :capture_exceptions
 
     def configure(&block)
       block.call(self)
@@ -26,6 +26,8 @@ module Cronitor
   self.auto_discover_sidekiq = ENV.fetch('CRONITOR_AUTO_DISCOVER_SIDEKIQ', 'true').casecmp('true').zero? # https://github.com/cronitorio/cronitor-sidekiq
   self.telemetry_domain = ENV.fetch('CRONITOR_TELEMETRY_DOMAIN', 'cronitor.link')
   self.dsn = ENV.fetch('CRONITOR_DSN', nil)
+  self.ingest_key = nil
+  self.ingest_url = ENV.fetch('CRONITOR_INGEST_URL', nil)
   self.release = ENV.fetch('CRONITOR_RELEASE', nil)
   self.capture_exceptions = true
   self.logger = Logger.new($stdout)

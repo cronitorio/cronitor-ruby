@@ -56,6 +56,33 @@ module Cronitor
         nil
       end
 
+      def credentials_from_key(key, ingest_url = nil)
+        return nil unless key.is_a?(String)
+
+        ingest_key = key.strip
+        return nil if ingest_key.empty?
+
+        raw = ingest_url
+        raw = Cronitor.ingest_url if raw.nil?
+        raw = "https://#{Cronitor.telemetry_domain}" if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+        raw = raw.strip
+        raw = "https://#{raw}" unless raw.include?('://')
+        parsed = URI.parse(raw)
+        return nil unless %w[http https].include?(parsed.scheme) && parsed.host && !parsed.host.empty?
+
+        host = parsed.host
+        host = "[#{host}]" if host.include?(':') && !host.start_with?('[')
+        explicit_port = parsed.port && parsed.port != parsed.default_port
+        netloc = explicit_port ? "#{host}:#{parsed.port}" : host
+        path = parsed.path.to_s.sub(%r{\A/+}, '').sub(%r{/+\z}, '')
+        prefix = path.empty? ? '' : "/#{path}"
+        url = "#{parsed.scheme}://#{netloc}#{prefix}/e"
+        public_dsn = "#{parsed.scheme}://#{ingest_key}@#{netloc}#{prefix}/1"
+        [ingest_key, url, public_dsn]
+      rescue URI::InvalidURIError, ArgumentError
+        nil
+      end
+
       def sdk_info
         { 'name' => SDK_NAME, 'version' => Cronitor::VERSION }
       end
@@ -349,12 +376,30 @@ module Cronitor
       end
 
       def resolve_dsn(dsn)
-        raw = dsn.nil? ? Cronitor.dsn : dsn
+        unless dsn.nil?
+          parsed = Ingest.parse_dsn(dsn)
+          if parsed.nil? && !@reported_invalid_dsn
+            @reported_invalid_dsn = true
+            Cronitor.logger&.error('Invalid Cronitor DSN. Expected https://<ingest_key>@cronitor.link/1.')
+          end
+          return parsed
+        end
+
+        if Cronitor.ingest_key && !Cronitor.ingest_key.to_s.strip.empty?
+          parsed = Ingest.credentials_from_key(Cronitor.ingest_key, Cronitor.ingest_url)
+          if parsed.nil? && !@reported_invalid_dsn
+            @reported_invalid_dsn = true
+            Cronitor.logger&.error('Invalid Cronitor.ingest_key or Cronitor.ingest_url.')
+          end
+          return parsed
+        end
+
+        raw = Cronitor.dsn
         if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
           unless @reported_missing_dsn
             @reported_missing_dsn = true
             Cronitor.logger&.error(
-              'No DSN detected. Set Cronitor.dsn or CRONITOR_DSN to capture exceptions and messages.'
+              'No ingest_key detected. Set Cronitor.ingest_key to capture exceptions and messages.'
             )
           end
           return nil

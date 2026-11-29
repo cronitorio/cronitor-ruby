@@ -114,7 +114,7 @@ module Cronitor
       message = e.message.to_s
       safe_ping(monitor, state: 'fail', message: message[[0, message.length - 1600].max..-1], series: series)
       should_capture = capture_exceptions.nil? ? Cronitor.capture_exceptions : capture_exceptions
-      if should_capture && !Ingest.parse_dsn(Cronitor.dsn).nil?
+      if should_capture && (!Cronitor.ingest_key.to_s.strip.empty? || !Ingest.parse_dsn(Cronitor.dsn).nil?)
         Capture._capture_exception(
           e,
           monitor: key,

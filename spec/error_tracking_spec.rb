@@ -364,18 +364,18 @@ RSpec.describe 'Cronitor Error Tracking' do
         )
         .to_return(
           status: 201,
-          body: { key: 'app_123', name: 'Billing API', dsn: 'https://ing_1@cronitor.link/1' }.to_json
+          body: { key: 'app_123', name: 'Billing API', ingest_key: 'ing_1', ingest_url: 'https://cronitor.link' }.to_json
         )
 
       app = Cronitor::ErrorApp.create(name: 'Billing API')
       expect(app.key).to eq('app_123')
-      expect(app.dsn).to eq('https://ing_1@cronitor.link/1')
+      expect(app.ingest_key).to eq('ing_1')
 
       stub_request(:patch, 'https://cronitor.io/api/error-apps/app_123')
         .with(body: { name: 'Payments API' }.to_json)
         .to_return(
           status: 200,
-          body: { key: 'app_123', name: 'Payments API', dsn: 'https://ing_1@cronitor.link/1' }.to_json
+          body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_1', ingest_url: 'https://cronitor.link' }.to_json
         )
 
       app.update(name: 'Payments API')
@@ -384,12 +384,12 @@ RSpec.describe 'Cronitor Error Tracking' do
       stub_request(:post, 'https://cronitor.io/api/error-apps/app_123/rotate-key')
         .to_return(
           status: 200,
-          body: { key: 'app_123', name: 'Payments API', dsn: 'https://ing_2@cronitor.link/1' }.to_json
+          body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_2', ingest_url: 'https://cronitor.link' }.to_json
         )
 
       rotated = app.rotate_key
       expect(rotated).to equal(app)
-      expect(app.dsn).to eq('https://ing_2@cronitor.link/1')
+      expect(app.ingest_key).to eq('ing_2')
 
       stub_request(:delete, 'https://cronitor.io/api/error-apps/app_123')
         .to_return(status: 204, body: '')
