@@ -65,6 +65,8 @@ module Cronitor
         raw = ingest_url
         raw = Cronitor.ingest_url if raw.nil?
         raw = "https://#{Cronitor.telemetry_domain}" if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+        return nil unless raw.is_a?(String)
+
         raw = raw.strip
         raw = "https://#{raw}" unless raw.include?('://')
         parsed = URI.parse(raw)

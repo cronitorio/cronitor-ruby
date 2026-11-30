@@ -71,7 +71,7 @@ Configure `Cronitor.ingest_key` using the ingest key from an Error App created i
 require 'cronitor'
 
 Cronitor.ingest_key = '<ingest_key>'
-# Cronitor.ingest_url = 'https://cronitor.link' # optional
+# Cronitor.ingest_url = 'https://cronitor.link' # optional, or CRONITOR_INGEST_URL
 Cronitor.environment = 'production'                   # optional, or CRONITOR_ENVIRONMENT
 Cronitor.release = '5.4.0'                            # optional, or CRONITOR_RELEASE
 ```
