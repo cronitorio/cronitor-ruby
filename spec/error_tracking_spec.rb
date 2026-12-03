@@ -4,6 +4,8 @@ require 'spec_helper'
 require 'webmock/rspec'
 require 'zlib'
 require 'stringio'
+require 'open3'
+require 'rbconfig'
 
 RSpec.describe 'Cronitor Error Tracking' do
   let(:test_dsn) { 'https://ing_test123@cronitor.link/1' }
@@ -16,6 +18,8 @@ RSpec.describe 'Cronitor Error Tracking' do
       api_version: Cronitor.api_version,
       environment: Cronitor.environment,
       dsn: Cronitor.dsn,
+      ingest_key: Cronitor.ingest_key,
+      ingest_url: Cronitor.ingest_url,
       release: Cronitor.release,
       capture_exceptions: Cronitor.capture_exceptions,
       logger: Cronitor.logger,
@@ -24,6 +28,8 @@ RSpec.describe 'Cronitor Error Tracking' do
     previous_transport = Cronitor::Ingest.set_transport(Cronitor::Ingest::Transport.new)
     Cronitor.logger = Logger.new(StringIO.new)
     Cronitor.dsn = nil
+    Cronitor.ingest_key = nil
+    Cronitor.ingest_url = nil
     Cronitor.release = nil
     Cronitor.environment = nil
     Cronitor.capture_exceptions = true
@@ -46,6 +52,18 @@ RSpec.describe 'Cronitor Error Tracking' do
       item_headers: JSON.parse(lines[1]),
       payload: JSON.parse(lines[2])
     }
+  end
+
+  describe 'environment configuration' do
+    it 'reads the ingest key from CRONITOR_INGEST_KEY' do
+      lib = File.expand_path('../lib', __dir__)
+      out, status = Open3.capture2e(
+        { 'CRONITOR_INGEST_KEY' => '0123456789abcdef0123456789abcdef' },
+        RbConfig.ruby, '-I', lib, '-e', "require 'cronitor'; print Cronitor.ingest_key"
+      )
+      expect(status).to be_success, out
+      expect(out).to eq('0123456789abcdef0123456789abcdef')
+    end
   end
 
   describe 'DSN parsing' do

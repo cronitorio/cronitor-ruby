@@ -67,13 +67,13 @@ monitor.ping(state: 'complete', metrics: {count: 1000, error_count: 17, queue_de
 
 Cronitor captures exceptions and messages natively and sends them from a background thread, so your application is not blocked or interrupted by the network: requests time out after 5 seconds, transport failures are logged as warnings, and capture methods never raise into your code.
 
-Configure `Cronitor.ingest_key` using the ingest key from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`. `Cronitor.ingest_url` is optional and defaults to `https://cronitor.link`. Envelopes are posted to `/e`:
+Configure `Cronitor.ingest_key`, or set the `CRONITOR_INGEST_KEY` environment variable, using the ingest key from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`. `Cronitor.ingest_url` is optional and defaults to `https://cronitor.link`. Envelopes are posted to `/e`:
 
 ```ruby
 require 'cronitor'
 
-Cronitor.ingest_key = '<ingest_key>'
-# Cronitor.ingest_url = 'https://cronitor.link' # optional, or CRONITOR_INGEST_URL
+Cronitor.ingest_key = '<ingest_key>'                  # or CRONITOR_INGEST_KEY
+# Cronitor.ingest_url = 'https://cronitor.link'       # optional, or CRONITOR_INGEST_URL
 Cronitor.environment = 'production'                   # optional, or CRONITOR_ENVIRONMENT
 Cronitor.release = '5.4.0'                            # optional, or CRONITOR_RELEASE
 ```
@@ -328,7 +328,7 @@ require 'cronitor'
 Cronitor.api_key = 'apiKey123'
 Cronitor.api_version = '2020-10-01'
 Cronitor.environment = 'cluster_1_prod'
-Cronitor.ingest_key = '<ingest_key>'
+Cronitor.ingest_key = '<ingest_key>' # or ENV['CRONITOR_INGEST_KEY']
 Cronitor.release = '5.4.0' # or ENV['CRONITOR_RELEASE']
 Cronitor.capture_exceptions = true # default true; controls Cronitor.job auto-capture
 

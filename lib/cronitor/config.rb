@@ -26,7 +26,7 @@ module Cronitor
   self.auto_discover_sidekiq = ENV.fetch('CRONITOR_AUTO_DISCOVER_SIDEKIQ', 'true').casecmp('true').zero? # https://github.com/cronitorio/cronitor-sidekiq
   self.telemetry_domain = ENV.fetch('CRONITOR_TELEMETRY_DOMAIN', 'cronitor.link')
   self.dsn = ENV.fetch('CRONITOR_DSN', nil)
-  self.ingest_key = nil
+  self.ingest_key = ENV.fetch('CRONITOR_INGEST_KEY', nil)
   self.ingest_url = ENV.fetch('CRONITOR_INGEST_URL', nil)
   self.release = ENV.fetch('CRONITOR_RELEASE', nil)
   self.capture_exceptions = true
