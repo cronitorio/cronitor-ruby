@@ -167,6 +167,20 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(Cronitor.flush(timeout: 2.0)).to be(true)
       expect(WebMock).to have_requested(:post, envelope_url).twice
     end
+
+    it 'reports a rejected ingest key once, as an error' do
+      Cronitor.dsn = test_dsn
+      log = StringIO.new
+      Cronitor.logger = Logger.new(log)
+      stub_request(:post, envelope_url).to_return(status: 401, body: 'unauthorized')
+
+      3.times { Cronitor.capture_message('rejected') }
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      expect(WebMock).to have_requested(:post, envelope_url).times(3)
+      expect(log.string.lines.grep(/ERROR.*Cronitor\.ingest_key/).length).to eq(1)
+      expect(log.string.lines.length).to eq(1)
+    end
   end
 
   describe 'capture_exception' do

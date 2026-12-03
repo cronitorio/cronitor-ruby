@@ -349,6 +349,7 @@ module Cronitor
         @reported_rate_limit = false
         @reported_missing_dsn = false
         @reported_invalid_dsn = false
+        @reported_rejected_key = false
         @dropped = 0
       end
 
@@ -510,6 +511,13 @@ module Cronitor
           Cronitor.logger&.warn(
             format('Cronitor rate limited the envelope (HTTP 429); not sending for %.0f seconds.', delay)
           )
+        elsif [401, 403].include?(status)
+          unless @reported_rejected_key
+            @reported_rejected_key = true
+            Cronitor.logger&.error(
+              "Cronitor rejected the ingest key (HTTP #{status}), so events are not stored. Check Cronitor.ingest_key."
+            )
+          end
         elsif status >= 400
           Cronitor.logger&.warn("Cronitor rejected an envelope with HTTP #{status}.")
         end
