@@ -224,12 +224,18 @@ module Cronitor
       def parse_frames(backtrace)
         return [] unless backtrace.is_a?(Array) && !backtrace.empty?
 
-        entries = backtrace.reverse
+        entries = backtrace.reverse.reject { |line| job_wrapper_frame?(line) }
         if entries.length > MAX_FRAMES
           half = MAX_FRAMES / 2
           entries = entries[0, half] + entries[-half, half]
         end
         entries.map { |line| parse_frame(line) }
+      end
+
+      # The frame of Cronitor.job itself, which sits between the caller and the block in every job backtrace.
+      def job_wrapper_frame?(line)
+        match = BACKTRACE_RE.match(safe_str(line))
+        !match.nil? && match[1] == Cronitor::JOB_SOURCE_FILE && /(\A|\.)job\z/.match?(match[3].to_s)
       end
 
       def parse_frame(line)

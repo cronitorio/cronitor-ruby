@@ -346,6 +346,25 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(exc['mechanism']).to eq('type' => 'cronitor.job', 'handled' => false)
     end
 
+    it 'leaves its own frame out of the captured stack trace' do
+      Cronitor.dsn = test_dsn
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+
+      expect do
+        Cronitor.job('nightly-import') { raise StandardError, 'db timeout' }
+      end.to raise_error(StandardError, 'db timeout')
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      frames = decode_envelope(captured_body)[:payload]['exception']['values'].last['stacktrace']['frames']
+      paths = frames.map { |frame| frame['abs_path'] }
+      expect(paths).to include(__FILE__)
+      expect(paths).not_to include(File.expand_path('../lib/cronitor.rb', __dir__))
+    end
+
     it 'sends one event when the block captures an exception and re-raises it' do
       Cronitor.dsn = test_dsn
       bodies = []

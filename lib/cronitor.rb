@@ -16,6 +16,8 @@ require 'cronitor/monitor'
 require 'cronitor/error_tracking'
 
 module Cronitor
+  JOB_SOURCE_FILE = __FILE__
+
   def self.read_config(path = nil)
     Cronitor.config = path || Cronitor.config
     unless Cronitor.config
