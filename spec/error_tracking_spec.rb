@@ -384,7 +384,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       end
 
       expect do
-        Cronitor.job('nightly-import') { raise StandardError, 'db timeout' }
+        Cronitor.job('nightly-import') { raise StandardError.new('db timeout') }
       end.to raise_error(StandardError, 'db timeout')
       expect(Cronitor.flush(timeout: 2.0)).to be(true)
 
@@ -404,7 +404,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
       expect do
         Cronitor.job('nightly-import') do
-          raise StandardError, 'db timeout'
+          raise StandardError.new('db timeout')
         rescue StandardError => e
           Cronitor.capture_exception(e)
           raise
@@ -427,7 +427,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
       expect do
         Cronitor.job('outer-job') do
-          Cronitor.job('inner-job') { raise StandardError, 'db timeout' }
+          Cronitor.job('inner-job') { raise StandardError.new('db timeout') }
         end
       end.to raise_error(StandardError, 'db timeout')
 
@@ -452,7 +452,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       allow(Cronitor::Capture).to receive(:_capture_exception).and_raise(TypeError, 'capture bug')
 
       expect do
-        Cronitor.job('nightly-import') { raise StandardError, 'db timeout' }
+        Cronitor.job('nightly-import') { raise StandardError.new('db timeout') }
       end.to raise_error(StandardError, 'db timeout')
     end
 

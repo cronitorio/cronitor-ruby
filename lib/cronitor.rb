@@ -107,14 +107,8 @@ module Cronitor
     return unless should_capture && !Capture.captured?(exception)
     return if Cronitor.ingest_key.to_s.strip.empty? && Ingest.parse_dsn(Cronitor.dsn).nil?
 
-    Capture._capture_exception(
-      exception,
-      monitor: key,
-      series: series,
-      env: env,
-      mechanism: 'cronitor.job',
-      handled: false
-    )
+    Capture._capture_exception(exception, monitor: key, series: series, env: env,
+                                          mechanism: 'cronitor.job', handled: false)
   rescue StandardError => e
     Cronitor.logger&.warn("Cronitor could not capture the exception raised in #{key}: #{e}")
     nil
