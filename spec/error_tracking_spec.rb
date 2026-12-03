@@ -238,6 +238,23 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(last_frame['in_app']).to be(true)
     end
 
+    it 'keeps the event when a backtrace path cannot be expanded' do
+      Cronitor.dsn = test_dsn
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+      error = StandardError.new('odd path')
+      error.set_backtrace(["~cronitor_no_such_user/app.rb:3:in `run'"])
+
+      expect(Cronitor.capture_exception(error)).to be_a(String)
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      frame = decode_envelope(captured_body)[:payload]['exception']['values'].last['stacktrace']['frames'].last
+      expect(frame).to include('abs_path' => '~cronitor_no_such_user/app.rb', 'lineno' => 3, 'function' => 'run')
+    end
+
     it 'returns nil when called with no exception outside rescue' do
       Cronitor.dsn = test_dsn
       expect(Cronitor.capture_exception).to be_nil

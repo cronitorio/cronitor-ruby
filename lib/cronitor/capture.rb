@@ -251,7 +251,7 @@ module Cronitor
           function = '<unknown>'
         end
 
-        abs_path = raw_path.start_with?('<', '(') ? raw_path : File.expand_path(raw_path)
+        abs_path = raw_path.start_with?('<', '(') ? raw_path : expand_path(raw_path)
         pre_context, context_line, post_context = source_context(abs_path, lineno)
         {
           'filename' => raw_path,
@@ -263,6 +263,12 @@ module Cronitor
           'post_context' => post_context,
           'in_app' => in_app?(abs_path)
         }
+      end
+
+      def expand_path(path)
+        File.expand_path(path)
+      rescue StandardError
+        path
       end
 
       def source_context(abs_path, lineno)
