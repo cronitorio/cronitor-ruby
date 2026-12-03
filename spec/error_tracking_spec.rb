@@ -280,6 +280,27 @@ RSpec.describe 'Cronitor Error Tracking' do
       payload = decode_envelope(captured_body)[:payload]
       expect(payload['fingerprint']).to eq(%w[import timeout])
     end
+
+    it 'caps fingerprint, release, environment and server_name' do
+      Cronitor.dsn = test_dsn
+      big = 'x' * (2 * 1024 * 1024)
+      Cronitor.release = big
+      allow(Socket).to receive(:gethostname).and_return(big)
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+
+      Cronitor::Monitor.new('import-orders', env: big).capture_message('big', fingerprint: Array.new(40, big))
+      expect(Cronitor.flush(timeout: 5.0)).to be(true)
+
+      payload = decode_envelope(captured_body)[:payload]
+      expect(payload['fingerprint'].map(&:length)).to eq([1024] * 32)
+      expect(payload['release'].length).to eq(255)
+      expect(payload['environment'].length).to eq(255)
+      expect(payload['server_name'].length).to eq(255)
+    end
   end
 
   describe 'Cronitor.job integration' do

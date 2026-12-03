@@ -15,6 +15,9 @@ module Cronitor
     MAX_TAGS = 50
     MAX_TAG_KEY_LENGTH = 64
     MAX_TAG_VALUE_LENGTH = 400
+    MAX_FINGERPRINT_PARTS = 32
+    MAX_FINGERPRINT_LENGTH = 1024
+    MAX_LABEL_LENGTH = 255
     MAX_CHAINED_EXCEPTIONS = 10
     MAX_FRAMES = 100
     MAX_LINE_LENGTH = 1000
@@ -167,22 +170,22 @@ module Cronitor
           'timestamp' => Ingest.format_timestamp,
           'platform' => 'ruby',
           'level' => EVENT_LEVELS.fetch(safe_str(level).downcase, 'error'),
-          'server_name' => hostname,
+          'server_name' => truncate(hostname, MAX_LABEL_LENGTH),
           'tags' => event_tags,
           'extra' => extra.is_a?(Hash) ? extra.dup : {},
           'sdk' => Ingest.sdk_info
         }
 
         unless fingerprint.nil?
-          event['fingerprint'] = if fingerprint.is_a?(String)
-                                   [fingerprint]
-                                 else
-                                   Array(fingerprint).map { |part| safe_str(part) }
-                                 end
+          parts = fingerprint.is_a?(String) ? [fingerprint] : Array(fingerprint)
+          event['fingerprint'] = parts.first(MAX_FINGERPRINT_PARTS).map do |part|
+            truncate(safe_str(part), MAX_FINGERPRINT_LENGTH)
+          end
         end
 
-        event['release'] = safe_str(Cronitor.release) if Cronitor.release && !Cronitor.release.to_s.empty?
-        event['environment'] = safe_str(env) if env && !env.to_s.empty?
+        release = Cronitor.release
+        event['release'] = truncate(safe_str(release), MAX_LABEL_LENGTH) if release && !release.to_s.empty?
+        event['environment'] = truncate(safe_str(env), MAX_LABEL_LENGTH) if env && !env.to_s.empty?
         event
       end
 

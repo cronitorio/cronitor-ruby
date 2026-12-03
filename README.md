@@ -108,7 +108,7 @@ monitor.capture_exception # inside a rescue block, defaults to the current excep
 monitor.capture_message('Import finished with warnings', level: 'warning')
 ```
 
-`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a String or an Array of strings for custom grouping.
+`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a String or an Array of strings for custom grouping; it is cut to 32 parts of 1024 characters each. Release, environment, and hostname are cut to 255 characters.
 
 Queued events are flushed automatically at process exit. Call `Cronitor.flush(timeout: 2.0)` to flush earlier, for example at the end of a short-lived worker or serverless handler.
 
