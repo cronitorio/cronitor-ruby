@@ -112,6 +112,17 @@ monitor.capture_message('Import finished with warnings', level: 'warning')
 
 Queued events are flushed automatically at process exit. Call `Cronitor.flush(timeout: 2.0)` to flush earlier, for example at the end of a short-lived worker or serverless handler.
 
+The exit flush waits at most 2 seconds; events still queued after that are dropped. A process that leaves through `exit!` runs no exit handlers, so a forked worker that ends that way (Resque's default for its job processes) must call `Cronitor.flush` before it exits:
+
+```ruby
+pid = fork do
+  run_job # captured events are queued in this child process
+  Cronitor.flush(timeout: 2.0)
+  exit!
+end
+Process.wait(pid)
+```
+
 ### Exceptions inside `Cronitor.job`
 
 When a block passed to `Cronitor.job` raises an exception, Cronitor sends a best-effort `fail` ping, captures an unhandled exception event (when `Cronitor.ingest_key` is configured and auto-capture is enabled) bound to the same monitor key and series, and continues to re-raise the original exception.
