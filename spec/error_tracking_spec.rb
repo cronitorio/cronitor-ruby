@@ -311,6 +311,68 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(exc['mechanism']).to eq('type' => 'cronitor.job', 'handled' => false)
     end
 
+    it 'sends one event when the block captures an exception and re-raises it' do
+      Cronitor.dsn = test_dsn
+      bodies = []
+      stub_request(:post, envelope_url).to_return do |req|
+        bodies << req.body
+        { status: 200, body: '{}' }
+      end
+
+      expect do
+        Cronitor.job('nightly-import') do
+          raise StandardError, 'db timeout'
+        rescue StandardError => e
+          Cronitor.capture_exception(e)
+          raise
+        end
+      end.to raise_error(StandardError, 'db timeout')
+
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(bodies.length).to eq(1)
+      exc = decode_envelope(bodies.first)[:payload]['exception']['values'].last
+      expect(exc['mechanism']).to eq('type' => 'generic', 'handled' => true)
+    end
+
+    it 'sends one event, bound to the inner job, when nested jobs fail' do
+      Cronitor.dsn = test_dsn
+      bodies = []
+      stub_request(:post, envelope_url).to_return do |req|
+        bodies << req.body
+        { status: 200, body: '{}' }
+      end
+
+      expect do
+        Cronitor.job('outer-job') do
+          Cronitor.job('inner-job') { raise StandardError, 'db timeout' }
+        end
+      end.to raise_error(StandardError, 'db timeout')
+
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(bodies.length).to eq(1)
+      expect(decode_envelope(bodies.first)[:payload]['tags']['cronitor.monitor']).to eq('inner-job')
+    end
+
+    it 'sends an event for every explicit capture of the same exception' do
+      Cronitor.dsn = test_dsn
+      stub = stub_request(:post, envelope_url).to_return(status: 200, body: '{}')
+      error = StandardError.new('db timeout')
+
+      2.times { expect(Cronitor.capture_exception(error)).to be_a(String) }
+
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(stub).to have_been_requested.twice
+    end
+
+    it 'raises the block exception when auto-capture itself fails' do
+      Cronitor.dsn = test_dsn
+      allow(Cronitor::Capture).to receive(:_capture_exception).and_raise(TypeError, 'capture bug')
+
+      expect do
+        Cronitor.job('nightly-import') { raise StandardError, 'db timeout' }
+      end.to raise_error(StandardError, 'db timeout')
+    end
+
     it 'returns the block result on success' do
       result = Cronitor.job('ok-job') { 42 }
       expect(result).to eq(42)

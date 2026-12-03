@@ -100,6 +100,24 @@ module Cronitor
     false
   end
 
+  def self.capture_job_exception(exception, key, series, env, capture_exceptions)
+    should_capture = capture_exceptions.nil? ? Cronitor.capture_exceptions : capture_exceptions
+    return unless should_capture && !Capture.captured?(exception)
+    return if Cronitor.ingest_key.to_s.strip.empty? && Ingest.parse_dsn(Cronitor.dsn).nil?
+
+    Capture._capture_exception(
+      exception,
+      monitor: key,
+      series: series,
+      env: env,
+      mechanism: 'cronitor.job',
+      handled: false
+    )
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not capture the exception raised in #{key}: #{e}")
+    nil
+  end
+
   def self.job(key, capture_exceptions: nil, &block)
     monitor = Monitor.new(key)
     series = Time.now.to_f
@@ -113,17 +131,7 @@ module Cronitor
     rescue StandardError => e
       message = e.message.to_s
       safe_ping(monitor, state: 'fail', message: message[[0, message.length - 1600].max..-1], series: series)
-      should_capture = capture_exceptions.nil? ? Cronitor.capture_exceptions : capture_exceptions
-      if should_capture && (!Cronitor.ingest_key.to_s.strip.empty? || !Ingest.parse_dsn(Cronitor.dsn).nil?)
-        Capture._capture_exception(
-          e,
-          monitor: key,
-          series: series,
-          env: monitor.env,
-          mechanism: 'cronitor.job',
-          handled: false
-        )
-      end
+      capture_job_exception(e, key, series, monitor.env, capture_exceptions)
       raise e
     ensure
       Capture.unbind_job(token)

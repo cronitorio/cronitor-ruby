@@ -116,6 +116,8 @@ Queued events are flushed automatically at process exit. Call `Cronitor.flush(ti
 
 When a block passed to `Cronitor.job` raises an exception, Cronitor sends a best-effort `fail` ping, captures an unhandled exception event (when `Cronitor.ingest_key` is configured and auto-capture is enabled) bound to the same monitor key and series, and continues to re-raise the original exception.
 
+An exception that was already sent, by `capture_exception` inside the block or by a nested `Cronitor.job`, is not sent a second time. Nested jobs send one event, bound to the innermost job.
+
 Auto-capture defaults to `true`. Turn it off globally or per call:
 
 ```ruby

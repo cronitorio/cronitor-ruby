@@ -32,6 +32,7 @@ module Cronitor
 
     BACKTRACE_RE = /\A(.+?):(\d+)(?::in [`'](.+?)')?\z/.freeze
     THREAD_JOB_KEY = :cronitor_current_job
+    CAPTURED_IVAR = :@__cronitor_captured
 
     JobContext = Struct.new(:monitor, :series, :env)
 
@@ -48,6 +49,13 @@ module Cronitor
 
       def unbind_job(token)
         Thread.current[THREAD_JOB_KEY] = token
+      end
+
+      # True when an event for this exception object has been queued.
+      def captured?(exception)
+        exception.instance_variable_defined?(CAPTURED_IVAR)
+      rescue StandardError
+        false
       end
 
       def capture_exception(exception = nil, monitor: nil, series: nil, level: 'error',
@@ -83,7 +91,9 @@ module Cronitor
 
         event = base_event(level, monitor, series, tags, extra, fingerprint, env)
         event['exception'] = { 'values' => exception_values(exc, mechanism, handled) }
-        submit_event(event)
+        event_id = submit_event(event)
+        mark_captured(exc) if event_id
+        event_id
       rescue StandardError => e
         Cronitor.logger&.warn("Cronitor could not capture an exception: #{e}")
         nil
@@ -103,6 +113,13 @@ module Cronitor
 
       def submit_event(event)
         Ingest.submit_event(event) ? event['event_id'] : nil
+      end
+
+      # A frozen exception cannot be marked; Cronitor.job may then send it a second time.
+      def mark_captured(exception)
+        exception.instance_variable_set(CAPTURED_IVAR, true)
+      rescue StandardError
+        nil
       end
 
       def resolve_exception(exception)
