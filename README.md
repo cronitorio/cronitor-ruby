@@ -58,8 +58,10 @@ monitor.ping # a basic heartbeat event
 monitor.ping(state: 'run', env: 'staging') # a job/process has started in a staging environment
 
 # a job/process has completed - include metrics for cronitor to record
-monitor.ping(state: 'complete', metrics: {count: 1000, error_count: 17})
+monitor.ping(state: 'complete', metrics: {count: 1000, error_count: 17, queue_depth: 42, quality_score: 0.98})
 ```
+
+`metrics:` accepts any metric name and value.
 
 ## Error Tracking
 
