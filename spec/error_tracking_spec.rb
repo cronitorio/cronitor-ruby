@@ -670,19 +670,23 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
   end
 
-  describe 'errors monitor type and YAML config' do
+  describe 'error monitor type and YAML config' do
     it 'accepts errors as a top-level YAML key in read_config' do
       data = Cronitor.read_config('./spec/support/cronitor.yaml')
-      expect(data['errors']).to have_key('billing-error-spikes')
-      expect(data['errors']['billing-error-spikes']['window']).to eq('5m')
+      expect(data['errors']['billing-errors']['assertions']).to include('error.new = 0')
     end
 
-    it 'supports type: errors in Monitor.put' do
+    it 'names the monitor type error and its YAML key errors' do
+      expect(Cronitor::MONITOR_TYPES).to include('error')
+      expect(Cronitor::YAML_KEYS).to eq(%w[jobs heartbeats checks errors])
+    end
+
+    it 'supports type: error in Monitor.put' do
       error_monitor = {
-        type: 'errors',
+        type: 'error',
         key: 'new-billing-errors',
-        trigger: 'new',
-        apps: ['app_0123456789abcdef'],
+        error: { apps: ['app_0123456789abcdef'] },
+        assertions: ['error.new = 0'],
         notify: ['devops-alerts-slack']
       }
       stub_request(:put, 'https://cronitor.io/api/monitors')
@@ -691,7 +695,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
       monitor = Cronitor::Monitor.put(error_monitor)
       expect(monitor.key).to eq('new-billing-errors')
-      expect(monitor.data[:type]).to eq('errors')
+      expect(monitor.data[:type]).to eq('error')
     end
   end
 end

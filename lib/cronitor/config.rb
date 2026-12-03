@@ -4,9 +4,10 @@ module Cronitor
   MONITOR_TYPES = [
     TYPE_JOB = 'job',
     TYPE_HEARTBEAT = 'heartbeat',
-    TYPE_CHECK = 'check'
+    TYPE_CHECK = 'check',
+    TYPE_ERROR = 'error'
   ].freeze
-  YAML_KEYS = (MONITOR_TYPES.map { |t| "#{t}s" } + ['errors']).freeze
+  YAML_KEYS = MONITOR_TYPES.map { |t| "#{t}s" }.freeze
 
   class << self
     attr_accessor :api_key, :api_version, :environment, :logger, :config, :timeout, :ping_timeout,
