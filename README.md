@@ -67,7 +67,7 @@ monitor.ping(state: 'complete', metrics: {count: 1000, error_count: 17, queue_de
 
 Cronitor captures exceptions and messages natively and sends them from a background thread, so your application is not blocked or interrupted by the network: requests time out after 5 seconds, transport failures are logged as warnings (a rejected ingest key is logged once, as an error), and capture methods never raise into your code.
 
-Configure `Cronitor.ingest_key`, or set the `CRONITOR_INGEST_KEY` environment variable, using the ingest key from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`. `Cronitor.ingest_url` is optional and defaults to `https://cronitor.link`. Envelopes are posted to `/e`:
+Configure `Cronitor.ingest_key`, or set the `CRONITOR_INGEST_KEY` environment variable, using the ingest key from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`. `Cronitor.ingest_url` is optional and defaults to `https://cronitor.link`. Envelopes are posted to `/e`, and redirects are not followed:
 
 ```ruby
 require 'cronitor'

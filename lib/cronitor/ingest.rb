@@ -518,7 +518,7 @@ module Cronitor
               "Cronitor rejected the ingest key (HTTP #{status}), so events are not stored. Check Cronitor.ingest_key."
             )
           end
-        elsif status >= 400
+        elsif status >= 300
           Cronitor.logger&.warn("Cronitor rejected an envelope with HTTP #{status}.")
         end
       end
@@ -556,7 +556,8 @@ module Cronitor
           body: data,
           headers: headers,
           timeout: timeout,
-          format: :plain
+          format: :plain,
+          follow_redirects: false
         )
       end
     end

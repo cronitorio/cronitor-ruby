@@ -168,6 +168,18 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(WebMock).to have_requested(:post, envelope_url).twice
     end
 
+    it 'does not follow a redirect to another host' do
+      Cronitor.dsn = test_dsn
+      stub_request(:post, envelope_url).to_return(status: 302, headers: { 'Location' => 'https://other.example/e' })
+      other = stub_request(:any, 'https://other.example/e').to_return(status: 200, body: '{}')
+
+      Cronitor.capture_message('redirected')
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      expect(WebMock).to have_requested(:post, envelope_url).once
+      expect(other).not_to have_been_requested
+    end
+
     it 'reports a rejected ingest key once, as an error' do
       Cronitor.dsn = test_dsn
       log = StringIO.new
