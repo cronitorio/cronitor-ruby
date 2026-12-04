@@ -20,15 +20,11 @@ module Cronitor
     @atexit_registered = false
 
     class << self
-      def credentials_from_key(key, ingest_url = nil)
-        return nil unless key.is_a?(String)
-
-        ingest_key = key.strip
-        return nil if ingest_key.empty?
-
-        raw = ingest_url
-        raw = Cronitor.ingest_url if raw.nil?
-        raw = "https://#{Cronitor.telemetry_domain}" if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+      # The scheme, host, port and path prefix that pings and envelopes are sent to, or nil when
+      # the ingest URL is not an http(s) URL.
+      def base_url(ingest_url = nil)
+        raw = ingest_url.nil? ? Cronitor.ingest_url : ingest_url
+        raw = DEFAULT_INGEST_URL if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
         return nil unless raw.is_a?(String)
 
         raw = raw.strip
@@ -42,11 +38,21 @@ module Cronitor
         netloc = explicit_port ? "#{host}:#{parsed.port}" : host
         path = parsed.path.to_s.sub(%r{\A/+}, '').sub(%r{/+\z}, '')
         prefix = path.empty? ? '' : "/#{path}"
-        url = "#{parsed.scheme}://#{netloc}#{prefix}/e"
-        public_dsn = "#{parsed.scheme}://#{ingest_key}@#{netloc}#{prefix}/1"
-        [ingest_key, url, public_dsn]
+        "#{parsed.scheme}://#{netloc}#{prefix}"
       rescue URI::InvalidURIError, ArgumentError
         nil
+      end
+
+      def credentials_from_key(key, ingest_url = nil)
+        return nil unless key.is_a?(String)
+
+        ingest_key = key.strip
+        return nil if ingest_key.empty?
+
+        base = base_url(ingest_url)
+        return nil if base.nil?
+
+        [ingest_key, "#{base}/e", "#{base.sub('://', "://#{ingest_key}@")}/1"]
       end
 
       def sdk_info

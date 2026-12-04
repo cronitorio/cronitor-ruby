@@ -146,6 +146,10 @@ module Cronitor
         Cronitor.logger&.error('No API key detected. Set Cronitor.api_key or initialize Monitor with an api_key:')
         return false
       end
+      if Ingest.base_url.nil?
+        Cronitor.logger&.error('Invalid Cronitor.ingest_url. Expected a URL such as https://cronitor.link.')
+        return false
+      end
 
       begin
         ping_url = ping_api_url
@@ -240,7 +244,7 @@ module Cronitor
     end
 
     def ping_api_url
-      "https://#{Cronitor.telemetry_domain}/p/#{api_key}/#{key}"
+      "#{Ingest.base_url}/p/#{api_key}/#{key}"
     end
 
     def fallback_ping_api_url

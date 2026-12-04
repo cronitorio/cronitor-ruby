@@ -8,10 +8,16 @@ module Cronitor
     TYPE_ERROR = 'error'
   ].freeze
   YAML_KEYS = MONITOR_TYPES.map { |t| "#{t}s" }.freeze
+  DEFAULT_INGEST_URL = 'https://cronitor.link'
+  REMOVED_ENV_VARS = {
+    'CRONITOR_TELEMETRY_DOMAIN' =>
+      'Set Cronitor.ingest_url or CRONITOR_INGEST_URL to the host for pings and error events ' \
+      '(EU: https://eu.cronitor.link).'
+  }.freeze
 
   class << self
     attr_accessor :api_key, :api_version, :environment, :logger, :config, :timeout, :ping_timeout,
-                  :auto_discover_sidekiq, :telemetry_domain, :ingest_key, :ingest_url, :release, :capture_exceptions
+                  :auto_discover_sidekiq, :ingest_key, :ingest_url, :release, :capture_exceptions
 
     def configure(&block)
       block.call(self)
@@ -25,11 +31,16 @@ module Cronitor
   self.ping_timeout = ENV.fetch('CRONITOR_PING_TIMEOUT', 5)
   self.config = ENV.fetch('CRONITOR_CONFIG', nil)
   self.auto_discover_sidekiq = ENV.fetch('CRONITOR_AUTO_DISCOVER_SIDEKIQ', 'true').casecmp('true').zero? # https://github.com/cronitorio/cronitor-sidekiq
-  self.telemetry_domain = ENV.fetch('CRONITOR_TELEMETRY_DOMAIN', 'cronitor.link')
   self.ingest_key = ENV.fetch('CRONITOR_INGEST_KEY', nil)
-  self.ingest_url = ENV.fetch('CRONITOR_INGEST_URL', nil)
+  self.ingest_url = ENV.fetch('CRONITOR_INGEST_URL', DEFAULT_INGEST_URL)
   self.release = ENV.fetch('CRONITOR_RELEASE', nil)
   self.capture_exceptions = true
   self.logger = Logger.new($stdout)
   logger.level = Logger::INFO
+
+  REMOVED_ENV_VARS.each do |name, advice|
+    next if ENV[name].to_s.strip.empty?
+
+    logger.warn("#{name} is no longer supported and is ignored. #{advice}")
+  end
 end

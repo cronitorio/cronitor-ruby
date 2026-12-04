@@ -62,12 +62,67 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(status).to be_success, out
       expect(out).to eq('0123456789abcdef0123456789abcdef')
     end
+
+    it 'warns once about CRONITOR_TELEMETRY_DOMAIN and does not use it' do
+      lib = File.expand_path('../lib', __dir__)
+      out, status = Open3.capture2e(
+        { 'CRONITOR_TELEMETRY_DOMAIN' => 'eu.cronitor.link', 'CRONITOR_INGEST_URL' => nil },
+        RbConfig.ruby, '-I', lib, '-e',
+        "require 'cronitor'; 2.times { puts Cronitor::Monitor.new('k', api_key: 'a').ping_api_url }"
+      )
+      expect(status).to be_success, out
+      warnings = out.lines.grep(/CRONITOR_TELEMETRY_DOMAIN/)
+      expect(warnings.length).to eq(1)
+      expect(warnings.first).to include('WARN', 'CRONITOR_INGEST_URL', 'https://eu.cronitor.link')
+      expect(out.lines.last(2)).to eq(["https://cronitor.link/p/a/k\n"] * 2)
+    end
   end
 
   describe 'ingest key and URL' do
     it 'has no DSN setting' do
       expect(Cronitor).not_to respond_to(:dsn=)
       expect(Cronitor::Ingest).not_to respond_to(:parse_dsn)
+    end
+
+    it 'has no telemetry_domain setting' do
+      expect(Cronitor).not_to respond_to(:telemetry_domain=)
+    end
+
+    it 'sends pings and envelopes to the ingest URL' do
+      Cronitor.ingest_url = 'eu.cronitor.link'
+
+      expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping_api_url).to eq(
+        'https://eu.cronitor.link/p/key/nightly-import'
+      )
+      expect(Cronitor::Ingest.credentials_from_key('ing_abc123')[1]).to eq('https://eu.cronitor.link/e')
+    end
+
+    it 'keeps a path prefix in the ping URL' do
+      Cronitor.ingest_url = 'http://localhost:9100/proxy/'
+
+      expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping_api_url).to eq(
+        'http://localhost:9100/proxy/p/key/nightly-import'
+      )
+    end
+
+    it 'pings the default host when the ingest URL is empty' do
+      [nil, '', '  '].each do |empty|
+        Cronitor.ingest_url = empty
+        expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping_api_url).to eq(
+          'https://cronitor.link/p/key/nightly-import'
+        )
+      end
+    end
+
+    it 'does not ping when the ingest URL is invalid' do
+      Cronitor.ingest_url = 'ftp://cronitor.link'
+      log = StringIO.new
+      Cronitor.logger = Logger.new(log)
+
+      expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping).to be(false)
+      expect(WebMock).not_to have_requested(:any, /.*/)
+      expect(log.string).to include('Cronitor.ingest_url')
+      expect(log.string).not_to include('/p/key')
     end
 
     it 'posts to /e on the default host' do
