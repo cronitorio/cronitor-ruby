@@ -8,7 +8,7 @@ require 'open3'
 require 'rbconfig'
 
 RSpec.describe 'Cronitor Error Tracking' do
-  let(:test_dsn) { 'https://ing_test123@cronitor.link/1' }
+  let(:test_ingest_key) { 'ing_test123' }
   let(:envelope_url) { 'https://cronitor.link/e' }
   let(:test_api_key) { 'rest_api_key_123' }
 
@@ -17,7 +17,6 @@ RSpec.describe 'Cronitor Error Tracking' do
       api_key: Cronitor.api_key,
       api_version: Cronitor.api_version,
       environment: Cronitor.environment,
-      dsn: Cronitor.dsn,
       ingest_key: Cronitor.ingest_key,
       ingest_url: Cronitor.ingest_url,
       release: Cronitor.release,
@@ -27,9 +26,8 @@ RSpec.describe 'Cronitor Error Tracking' do
     }
     previous_transport = Cronitor::Ingest.set_transport(Cronitor::Ingest::Transport.new)
     Cronitor.logger = Logger.new(StringIO.new)
-    Cronitor.dsn = nil
     Cronitor.ingest_key = nil
-    Cronitor.ingest_url = nil
+    Cronitor.ingest_url = 'https://cronitor.link'
     Cronitor.release = nil
     Cronitor.environment = nil
     Cronitor.capture_exceptions = true
@@ -66,47 +64,34 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
   end
 
-  describe 'DSN parsing' do
-    it 'parses a standard DSN' do
-      expect(Cronitor::Ingest.parse_dsn('https://ing_abc123@cronitor.link/1')).to eq(
+  describe 'ingest key and URL' do
+    it 'has no DSN setting' do
+      expect(Cronitor).not_to respond_to(:dsn=)
+      expect(Cronitor::Ingest).not_to respond_to(:parse_dsn)
+    end
+
+    it 'posts to /e on the default host' do
+      expect(Cronitor::Ingest.credentials_from_key('ing_abc123')).to eq(
         ['ing_abc123', 'https://cronitor.link/e', 'https://ing_abc123@cronitor.link/1']
       )
     end
 
-    it 'ignores trailing slashes' do
-      expect(Cronitor::Ingest.parse_dsn('https://ing_abc123@cronitor.link/42/')).to eq(
-        ['ing_abc123', 'https://cronitor.link/e', 'https://ing_abc123@cronitor.link/42']
+    it 'supports a custom host, port and path prefix' do
+      expect(Cronitor::Ingest.credentials_from_key('dev_key', 'http://localhost:9100/proxy/')).to eq(
+        ['dev_key', 'http://localhost:9100/proxy/e', 'http://dev_key@localhost:9100/proxy/1']
       )
     end
 
-    it 'supports custom host and port' do
-      expect(Cronitor::Ingest.parse_dsn('http://dev_key@localhost:9100/1')).to eq(
-        ['dev_key', 'http://localhost:9100/e', 'http://dev_key@localhost:9100/1']
-      )
-    end
-
-    it 'strips optional secret from public DSN' do
-      expect(Cronitor::Ingest.parse_dsn('https://pub_key:secret@cronitor.link/42')).to eq(
-        ['pub_key', 'https://cronitor.link/e', 'https://pub_key@cronitor.link/42']
-      )
-    end
-
-    it 'defaults missing project path to 1' do
-      expect(Cronitor::Ingest.parse_dsn('https://ing_abc123@cronitor.link')).to eq(
-        ['ing_abc123', 'https://cronitor.link/e', 'https://ing_abc123@cronitor.link/1']
-      )
-    end
-
-    it 'returns nil for empty or invalid DSNs' do
-      [nil, '', '   ', 'not-a-dsn', 'ftp://key@cronitor.link/1', 'https://cronitor.link/1', 123].each do |bad|
-        expect(Cronitor::Ingest.parse_dsn(bad)).to be_nil
+    it 'returns nil for an empty or non-string key' do
+      [nil, '', '   ', 123].each do |bad|
+        expect(Cronitor::Ingest.credentials_from_key(bad)).to be_nil
       end
     end
   end
 
   describe 'gzipped envelope transport' do
     it 'sends gzipped Sentry envelope with expected headers and no Authorization header' do
-      Cronitor.dsn = 'https://ing_test123:ignored_secret@cronitor.link/1'
+      Cronitor.ingest_key = test_ingest_key
       Cronitor.api_key = 'secret_rest_api_key'
       Cronitor.release = '5.4.0'
       Cronitor.environment = 'production'
@@ -142,8 +127,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(decoded[:payload]['environment']).to eq('production')
     end
 
-    it 'does not fall back to api_key when dsn is missing' do
-      Cronitor.dsn = nil
+    it 'does not fall back to api_key when the ingest key is missing' do
       Cronitor.api_key = 'rest_api_key_only'
 
       event_id = Cronitor.capture_message('should not send')
@@ -153,7 +137,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'swallows HTTP 500 and 429 transport failures without raising' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       stub_request(:post, envelope_url).to_return(
         { status: 500, body: 'server error' },
         { status: 429, headers: { 'Retry-After' => '30' }, body: 'rate limited' }
@@ -169,7 +153,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'does not follow a redirect to another host' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       stub_request(:post, envelope_url).to_return(status: 302, headers: { 'Location' => 'https://other.example/e' })
       other = stub_request(:any, 'https://other.example/e').to_return(status: 200, body: '{}')
 
@@ -181,7 +165,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'reports a rejected ingest key once, as an error' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       log = StringIO.new
       Cronitor.logger = Logger.new(log)
       stub_request(:post, envelope_url).to_return(status: 401, body: 'unauthorized')
@@ -197,7 +181,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
   describe 'capture_exception' do
     it 'captures exception with backtrace, source context, and cause chain' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       captured_body = nil
       stub_request(:post, envelope_url).to_return do |req|
         captured_body = req.body
@@ -239,7 +223,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'keeps the event when a backtrace path cannot be expanded' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       captured_body = nil
       stub_request(:post, envelope_url).to_return do |req|
         captured_body = req.body
@@ -256,12 +240,12 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'returns nil when called with no exception outside rescue' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       expect(Cronitor.capture_exception).to be_nil
     end
 
     it 'supports monitor-bound capture without raising' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       captured_body = nil
       stub_request(:post, envelope_url).to_return do |req|
         captured_body = req.body
@@ -281,7 +265,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
   describe 'capture_message' do
     it 'captures message with fingerprint, extra, and strict JSON for non-finite floats' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       captured_body = nil
       stub_request(:post, envelope_url).to_return do |req|
         captured_body = req.body
@@ -310,7 +294,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'accepts array fingerprints' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       captured_body = nil
       stub_request(:post, envelope_url).to_return do |req|
         captured_body = req.body
@@ -325,7 +309,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'caps fingerprint, release, environment and server_name' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       big = 'x' * (2 * 1024 * 1024)
       Cronitor.release = big
       allow(Socket).to receive(:gethostname).and_return(big)
@@ -352,7 +336,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'auto-captures unhandled exceptions and re-raises the original exception' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       captured_body = nil
       stub = stub_request(:post, envelope_url).to_return do |req|
         captured_body = req.body
@@ -376,7 +360,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'leaves its own frame out of the captured stack trace' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       captured_body = nil
       stub_request(:post, envelope_url).to_return do |req|
         captured_body = req.body
@@ -395,7 +379,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'sends one event when the block captures an exception and re-raises it' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       bodies = []
       stub_request(:post, envelope_url).to_return do |req|
         bodies << req.body
@@ -418,7 +402,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'sends one event, bound to the inner job, when nested jobs fail' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       bodies = []
       stub_request(:post, envelope_url).to_return do |req|
         bodies << req.body
@@ -437,7 +421,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'sends an event for every explicit capture of the same exception' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       stub = stub_request(:post, envelope_url).to_return(status: 200, body: '{}')
       error = StandardError.new('db timeout')
 
@@ -448,7 +432,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'raises the block exception when auto-capture itself fails' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       allow(Cronitor::Capture).to receive(:_capture_exception).and_raise(TypeError, 'capture bug')
 
       expect do
@@ -462,7 +446,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'supports per-call opt-out via capture_exceptions: false' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       stub = stub_request(:post, envelope_url).to_return(status: 200, body: '{}')
 
       expect do
@@ -476,7 +460,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'supports global opt-out via Cronitor.capture_exceptions = false' do
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
       Cronitor.capture_exceptions = false
       stub = stub_request(:post, envelope_url).to_return(status: 200, body: '{}')
 
@@ -488,12 +472,11 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(stub).not_to have_been_requested
     end
 
-    it 'skips auto-capture when no usable DSN is configured' do
-      Cronitor.dsn = nil
+    it 'skips auto-capture when no ingest key is configured' do
       expect(Cronitor::Capture).not_to receive(:_capture_exception)
 
       expect do
-        Cronitor.job('no-dsn-job') { raise StandardError, 'still re-raised' }
+        Cronitor.job('no-key-job') { raise StandardError, 'still re-raised' }
       end.to raise_error(StandardError, 'still re-raised')
     end
   end
@@ -508,7 +491,7 @@ RSpec.describe 'Cronitor Error Tracking' do
         end
       )
       Cronitor::Ingest.set_transport(slow_transport)
-      Cronitor.dsn = test_dsn
+      Cronitor.ingest_key = test_ingest_key
 
       expect(Cronitor.capture_message('slow')).to be_a(String)
       expect(Cronitor.flush(timeout: 0.05)).to be(false)

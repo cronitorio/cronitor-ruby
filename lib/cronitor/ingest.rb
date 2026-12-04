@@ -20,42 +20,6 @@ module Cronitor
     @atexit_registered = false
 
     class << self
-      def parse_dsn(dsn)
-        return nil unless dsn.is_a?(String)
-
-        raw = dsn.strip
-        return nil if raw.empty?
-
-        parsed = URI.parse(raw)
-        return nil unless %w[http https].include?(parsed.scheme)
-        return nil if parsed.host.nil? || parsed.host.empty?
-        return nil if parsed.user.nil? || parsed.user.empty?
-
-        host = parsed.host
-        host = "[#{host}]" if host.include?(':') && !host.start_with?('[')
-        explicit_port = parsed.port && parsed.port != parsed.default_port
-        netloc = explicit_port ? "#{host}:#{parsed.port}" : host
-
-        path = parsed.path.to_s.sub(%r{\A/+}, '').sub(%r{/+\z}, '')
-        if path.empty?
-          prefix = ''
-          project_id = '1'
-        elsif path.include?('/')
-          idx = path.rindex('/')
-          prefix = "/#{path[0...idx]}"
-          project_id = path[(idx + 1)..-1]
-        else
-          prefix = ''
-          project_id = path
-        end
-
-        url = "#{parsed.scheme}://#{netloc}#{prefix}/e"
-        public_dsn = "#{parsed.scheme}://#{parsed.user}@#{netloc}#{prefix}/#{project_id}"
-        [parsed.user, url, public_dsn]
-      rescue URI::InvalidURIError, ArgumentError
-        nil
-      end
-
       def credentials_from_key(key, ingest_url = nil)
         return nil unless key.is_a?(String)
 
@@ -173,8 +137,8 @@ module Cronitor
         previous
       end
 
-      def submit_event(event, dsn: nil)
-        get_transport.submit_event(event, dsn: dsn)
+      def submit_event(event)
+        get_transport.submit_event(event)
       end
 
       def flush(timeout: 2.0)
@@ -347,14 +311,14 @@ module Cronitor
         @pid = nil
         @rate_limited_until = 0.0
         @reported_rate_limit = false
-        @reported_missing_dsn = false
-        @reported_invalid_dsn = false
+        @reported_missing_key = false
+        @reported_invalid_key = false
         @reported_rejected_key = false
         @dropped = 0
       end
 
-      def submit_event(event, dsn: nil)
-        resolved = resolve_dsn(dsn)
+      def submit_event(event)
+        resolved = resolve_credentials
         return false if resolved.nil?
 
         ingest_key, url, public_dsn = resolved
@@ -378,29 +342,10 @@ module Cronitor
         Process.clock_gettime(Process::CLOCK_MONOTONIC)
       end
 
-      def resolve_dsn(dsn)
-        unless dsn.nil?
-          parsed = Ingest.parse_dsn(dsn)
-          if parsed.nil? && !@reported_invalid_dsn
-            @reported_invalid_dsn = true
-            Cronitor.logger&.error('Invalid Cronitor DSN. Expected https://<ingest_key>@cronitor.link/1.')
-          end
-          return parsed
-        end
-
-        if Cronitor.ingest_key && !Cronitor.ingest_key.to_s.strip.empty?
-          parsed = Ingest.credentials_from_key(Cronitor.ingest_key, Cronitor.ingest_url)
-          if parsed.nil? && !@reported_invalid_dsn
-            @reported_invalid_dsn = true
-            Cronitor.logger&.error('Invalid Cronitor.ingest_key or Cronitor.ingest_url.')
-          end
-          return parsed
-        end
-
-        raw = Cronitor.dsn
-        if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
-          unless @reported_missing_dsn
-            @reported_missing_dsn = true
+      def resolve_credentials
+        if Cronitor.ingest_key.nil? || Cronitor.ingest_key.to_s.strip.empty?
+          unless @reported_missing_key
+            @reported_missing_key = true
             Cronitor.logger&.error(
               'No ingest_key detected. Set Cronitor.ingest_key to capture exceptions and messages.'
             )
@@ -408,15 +353,11 @@ module Cronitor
           return nil
         end
 
-        parsed = Ingest.parse_dsn(raw)
-        if parsed.nil?
-          unless @reported_invalid_dsn
-            @reported_invalid_dsn = true
-            Cronitor.logger&.error('Invalid Cronitor DSN. Expected https://<ingest_key>@cronitor.link/1.')
-          end
-          return nil
+        parsed = Ingest.credentials_from_key(Cronitor.ingest_key, Cronitor.ingest_url)
+        if parsed.nil? && !@reported_invalid_key
+          @reported_invalid_key = true
+          Cronitor.logger&.error('Invalid Cronitor.ingest_key or Cronitor.ingest_url.')
         end
-
         parsed
       end
 

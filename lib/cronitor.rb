@@ -105,7 +105,7 @@ module Cronitor
   def self.capture_job_exception(exception, key, series, env, capture_exceptions)
     should_capture = capture_exceptions.nil? ? Cronitor.capture_exceptions : capture_exceptions
     return unless should_capture && !Capture.captured?(exception)
-    return if Cronitor.ingest_key.to_s.strip.empty? && Ingest.parse_dsn(Cronitor.dsn).nil?
+    return if Cronitor.ingest_key.to_s.strip.empty?
 
     Capture._capture_exception(exception, monitor: key, series: series, env: env,
                                           mechanism: 'cronitor.job', handled: false)
