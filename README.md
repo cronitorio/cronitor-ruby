@@ -14,6 +14,7 @@ In this guide:
 - [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading to 6.0](#upgrading-to-60)
 - [Contributing](#contributing)
 
 ## Installation
@@ -355,6 +356,17 @@ Cronitor.logger = nil # defaults to Logger.new($stdout)
 # seconds allowed for telemetry pings and error events
 Cronitor.ingest_timeout = 10 # defaults to 5 can also be set with ENV['CRONITOR_INGEST_TIMEOUT']
 ```
+
+## Upgrading to 6.0
+
+Version 6.0 adds error tracking and changes these existing behaviors:
+
+- **`Cronitor.telemetry_domain` and `CRONITOR_TELEMETRY_DOMAIN` are removed.** Telemetry pings and error events both go to `Cronitor.ingest_url` (`CRONITOR_INGEST_URL`), which defaults to `https://cronitor.link`. If you set a custom host, set `Cronitor.ingest_url` to it instead. EU accounts use `Cronitor.ingest_url = 'https://eu.cronitor.link'`. Calling `Cronitor.telemetry_domain=` raises `NoMethodError`. A `CRONITOR_TELEMETRY_DOMAIN` variable left in the environment is ignored and logs one warning when the gem loads; until you set the ingest URL, pings go to the default host.
+- **`Cronitor.ping_timeout` and `CRONITOR_PING_TIMEOUT` are renamed** to `Cronitor.ingest_timeout` and `CRONITOR_INGEST_TIMEOUT`. The value is in seconds, defaults to 5, and applies to pings and error events. Calling `Cronitor.ping_timeout=` raises `NoMethodError`. A `CRONITOR_PING_TIMEOUT` variable left in the environment is ignored and logs one warning. `Cronitor.timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API.
+- **`Cronitor.job` returns the value of its block.** It used to return the result of the `complete` ping (`true` or `false`). If you checked that return value, call `Cronitor::Monitor#ping` yourself.
+- **Timeouts set through the environment take effect.** `CRONITOR_TIMEOUT` and `CRONITOR_PING_TIMEOUT` used to be kept as Strings, which the HTTP client ignored (requests ran with its 60 second default), and `Cronitor.apply_config` raised with `CRONITOR_TIMEOUT` set. `Cronitor.timeout` and `Cronitor.ingest_timeout` now always return a positive number and fall back to their defaults (10 and 5 seconds) for any other value.
+
+Nothing else changes until you set `Cronitor.ingest_key` (`CRONITOR_INGEST_KEY`): without it no error events are sent and no background thread is started.
 
 ## Contributing
 
