@@ -319,6 +319,7 @@ module Cronitor
         @reported_missing_key = false
         @reported_invalid_key = false
         @reported_rejected_key = false
+        @reported_send_failure = false
         @dropped = 0
       end
 
@@ -444,7 +445,7 @@ module Cronitor
           headers = Ingest.request_headers(ingest_key)
           response = @send.call(url, Ingest.gzip_bytes(body), headers, Cronitor.ingest_timeout)
         rescue StandardError => e
-          Cronitor.logger&.warn("Cronitor could not send an envelope to #{url}: #{e}")
+          report_send_failure("Cronitor could not send an envelope to #{url}: #{e}")
           return
         end
 
@@ -466,8 +467,18 @@ module Cronitor
             )
           end
         elsif status >= 300
-          Cronitor.logger&.warn("Cronitor rejected an envelope with HTTP #{status}.")
+          report_send_failure("Cronitor rejected an envelope with HTTP #{status}.")
+        else
+          @reported_send_failure = false
         end
+      end
+
+      # Logs the first failed send; later failures are silent until a send succeeds.
+      def report_send_failure(message)
+        return if @reported_send_failure
+
+        @reported_send_failure = true
+        Cronitor.logger&.warn("#{message} Further failures are not logged until an event is sent.")
       end
 
       def retry_after(response)

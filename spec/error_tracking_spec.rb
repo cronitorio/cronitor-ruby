@@ -274,6 +274,26 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(other).not_to have_been_requested
     end
 
+    it 'logs a failed send once until a send succeeds' do
+      Cronitor.ingest_key = test_ingest_key
+      log = StringIO.new
+      Cronitor.logger = Logger.new(log)
+      stub_request(:post, envelope_url)
+        .to_raise(Errno::ECONNREFUSED).then
+        .to_return(status: 500).then
+        .to_return(status: 200, body: '{}').then
+        .to_return(status: 500).then
+        .to_raise(Errno::ECONNREFUSED)
+
+      5.times { Cronitor.capture_message('failing') }
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      expect(WebMock).to have_requested(:post, envelope_url).times(5)
+      expect(log.string.lines.length).to eq(2)
+      expect(log.string.lines.first).to include('WARN', 'Connection refused')
+      expect(log.string.lines.last).to include('WARN', 'HTTP 500')
+    end
+
     it 'reports a rejected ingest key once, as an error' do
       Cronitor.ingest_key = test_ingest_key
       log = StringIO.new
