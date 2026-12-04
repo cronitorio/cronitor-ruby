@@ -4,27 +4,67 @@ module Cronitor
   MONITOR_TYPES = [
     TYPE_JOB = 'job',
     TYPE_HEARTBEAT = 'heartbeat',
-    TYPE_CHECK = 'check'
+    TYPE_CHECK = 'check',
+    TYPE_ERROR = 'error'
   ].freeze
-  YAML_KEYS = MONITOR_TYPES.map { |t| "#{t}s" }
+  YAML_KEYS = MONITOR_TYPES.map { |t| "#{t}s" }.freeze
+  DEFAULT_INGEST_URL = 'https://cronitor.link'
+  DEFAULT_TIMEOUT = 10
+  DEFAULT_INGEST_TIMEOUT = 5
+  REMOVED_ENV_VARS = {
+    'CRONITOR_TELEMETRY_DOMAIN' =>
+      'Set Cronitor.ingest_url or CRONITOR_INGEST_URL to the host for pings and error events ' \
+      '(EU: https://eu.cronitor.link).',
+    'CRONITOR_PING_TIMEOUT' =>
+      'Set Cronitor.ingest_timeout or CRONITOR_INGEST_TIMEOUT to the seconds allowed for a ping or an error event.'
+  }.freeze
 
   class << self
-    attr_accessor :api_key, :api_version, :environment, :logger, :config, :timeout, :ping_timeout,
-                  :auto_discover_sidekiq, :telemetry_domain
+    attr_accessor :api_key, :api_version, :environment, :logger, :config,
+                  :auto_discover_sidekiq, :ingest_key, :ingest_url, :release, :capture_exceptions
+    attr_writer :timeout, :ingest_timeout
 
     def configure(&block)
       block.call(self)
+    end
+
+    # Seconds allowed for a call to the Cronitor REST API.
+    def timeout
+      positive_seconds(@timeout, DEFAULT_TIMEOUT)
+    end
+
+    # Seconds allowed for a telemetry ping or an error envelope.
+    def ingest_timeout
+      positive_seconds(@ingest_timeout, DEFAULT_INGEST_TIMEOUT)
+    end
+
+    private
+
+    def positive_seconds(value, default)
+      seconds = value.is_a?(Integer) ? value : Float(value)
+      seconds.positive? && seconds.finite? ? seconds : default
+    rescue StandardError
+      default
     end
   end
 
   self.api_key = ENV.fetch('CRONITOR_API_KEY', nil)
   self.api_version = ENV.fetch('CRONITOR_API_VERSION', nil)
   self.environment = ENV.fetch('CRONITOR_ENVIRONMENT', nil)
-  self.timeout = ENV.fetch('CRONITOR_TIMEOUT', 10)
-  self.ping_timeout = ENV.fetch('CRONITOR_PING_TIMEOUT', 5)
+  self.timeout = ENV.fetch('CRONITOR_TIMEOUT', DEFAULT_TIMEOUT)
+  self.ingest_timeout = ENV.fetch('CRONITOR_INGEST_TIMEOUT', DEFAULT_INGEST_TIMEOUT)
   self.config = ENV.fetch('CRONITOR_CONFIG', nil)
   self.auto_discover_sidekiq = ENV.fetch('CRONITOR_AUTO_DISCOVER_SIDEKIQ', 'true').casecmp('true').zero? # https://github.com/cronitorio/cronitor-sidekiq
-  self.telemetry_domain = ENV.fetch('CRONITOR_TELEMETRY_DOMAIN', 'cronitor.link')
+  self.ingest_key = ENV.fetch('CRONITOR_INGEST_KEY', nil)
+  self.ingest_url = ENV.fetch('CRONITOR_INGEST_URL', DEFAULT_INGEST_URL)
+  self.release = ENV.fetch('CRONITOR_RELEASE', nil)
+  self.capture_exceptions = true
   self.logger = Logger.new($stdout)
   logger.level = Logger::INFO
+
+  REMOVED_ENV_VARS.each do |name, advice|
+    next if ENV[name].to_s.strip.empty?
+
+    logger.warn("#{name} is no longer supported and is ignored. #{advice}")
+  end
 end

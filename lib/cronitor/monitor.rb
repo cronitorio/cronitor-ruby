@@ -146,6 +146,10 @@ module Cronitor
         Cronitor.logger&.error('No API key detected. Set Cronitor.api_key or initialize Monitor with an api_key:')
         return false
       end
+      if Ingest.base_url.nil?
+        Cronitor.logger&.error('Invalid Cronitor.ingest_url. Expected a URL such as https://cronitor.link.')
+        return false
+      end
 
       begin
         ping_url = ping_api_url
@@ -153,7 +157,7 @@ module Cronitor
         response = HTTParty.get(
           ping_url,
           query: clean_params(params),
-          timeout: Cronitor.ping_timeout,
+          timeout: Cronitor.ingest_timeout,
           headers: Cronitor::Monitor::Headers::JSON,
           query_string_normalizer: lambda do |query|
             query.compact!
@@ -186,6 +190,38 @@ module Cronitor
       ping(state: 'ok')
     end
 
+    def capture_exception(exception = nil, series: nil, level: 'error', tags: nil, extra: nil, fingerprint: nil)
+      Capture._capture_exception(
+        exception,
+        monitor: key,
+        series: series,
+        level: level,
+        tags: tags,
+        extra: extra,
+        fingerprint: fingerprint,
+        env: env
+      )
+    rescue StandardError => e
+      Cronitor.logger&.warn("Cronitor could not capture an exception: #{e}")
+      nil
+    end
+
+    def capture_message(message, level: 'info', series: nil, tags: nil, extra: nil, fingerprint: nil)
+      Capture._capture_message(
+        message,
+        level: level,
+        monitor: key,
+        series: series,
+        tags: tags,
+        extra: extra,
+        fingerprint: fingerprint,
+        env: env
+      )
+    rescue StandardError => e
+      Cronitor.logger&.warn("Cronitor could not capture a message: #{e}")
+      nil
+    end
+
     def pause(hours = nil)
       pause_url = "#{monitor_api_url}/#{key}/pause"
       pause_url += "/#{hours}" unless hours.nil?
@@ -208,7 +244,7 @@ module Cronitor
     end
 
     def ping_api_url
-      "https://#{Cronitor.telemetry_domain}/p/#{api_key}/#{key}"
+      "#{Ingest.base_url}/p/#{api_key}/#{key}"
     end
 
     def fallback_ping_api_url

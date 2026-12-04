@@ -27,13 +27,11 @@ RSpec.describe Cronitor do
         cronitor.api_key = 'foo'
         cronitor.api_version = 'bar'
         cronitor.environment = 'baz'
-        cronitor.telemetry_domain = 'https://ping.com'
       end
 
       expect(Cronitor.api_key).to eq('foo')
       expect(Cronitor.api_version).to eq('bar')
       expect(Cronitor.environment).to eq('baz')
-      expect(Cronitor.telemetry_domain).to eq('https://ping.com')
     end
   end
 
@@ -244,9 +242,11 @@ RSpec.describe Cronitor do
       end
     end
 
-    context "when a custom ping domain is set" do
-      it "uses the custom domain in the ping request" do
-        Cronitor.telemetry_domain = 'ping.com'
+    context "when a custom ingest URL is set" do
+      after { Cronitor.ingest_url = 'https://cronitor.link' }
+
+      it "uses the custom host in the ping request" do
+        Cronitor.ingest_url = 'ping.com'
         Cronitor.api_key = FAKE_API_KEY
         expect(HTTParty).to receive(:get).with(
           "https://ping.com/p/#{FAKE_API_KEY}/test-key",

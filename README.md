@@ -11,8 +11,10 @@ In this guide:
 - [Installation](#Installation)
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
+- [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading to 6.0](#upgrading-to-60)
 - [Contributing](#contributing)
 
 ## Installation
@@ -62,6 +64,113 @@ monitor.ping(state: 'complete', metrics: {count: 1000, error_count: 17, queue_de
 
 `metrics:` accepts any metric name and value.
 
+## Error Tracking
+
+Cronitor captures exceptions and messages natively and sends them from a background thread, so your application is not blocked or interrupted by the network: requests time out after `Cronitor.ingest_timeout` (5 seconds by default), a failed send is logged as a warning once and then not again until a send succeeds (a rejected ingest key is logged once, as an error), and capture methods never raise into your code.
+
+Configure `Cronitor.ingest_key`, or set the `CRONITOR_INGEST_KEY` environment variable, using the ingest key from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`. `Cronitor.ingest_url` is optional and defaults to `https://cronitor.link`; it is the host for both telemetry pings and error events (EU accounts use `https://eu.cronitor.link`). Envelopes are posted to `/e`, and redirects are not followed:
+
+```ruby
+require 'cronitor'
+
+Cronitor.ingest_key = '<ingest_key>'                  # or CRONITOR_INGEST_KEY
+# Cronitor.ingest_url = 'https://eu.cronitor.link'    # optional, or CRONITOR_INGEST_URL
+Cronitor.environment = 'production'                   # optional, or CRONITOR_ENVIRONMENT
+Cronitor.release = '5.4.0'                            # optional, or CRONITOR_RELEASE
+```
+
+### Capturing exceptions and messages
+
+```ruby
+begin
+  import_orders
+rescue StandardError => e
+  Cronitor.capture_exception(
+    e,
+    monitor: 'import-orders',
+    level: 'error',
+    tags: { region: 'us-east-1' },
+    extra: { batch: 42 },
+    fingerprint: ['import-orders', 'timeout']
+  )
+end
+
+Cronitor.capture_message(
+  'Disk 90% full',
+  level: 'warning',
+  tags: { host: 'worker-1' },
+  extra: { mount: '/var' },
+  fingerprint: 'disk-space-warning'
+)
+
+# Bound to a monitor and its environment
+monitor = Cronitor::Monitor.new('import-orders')
+monitor.capture_exception # inside a rescue block, defaults to the current exception ($!)
+monitor.capture_message('Import finished with warnings', level: 'warning')
+```
+
+`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a String or an Array of strings for custom grouping; it is cut to 32 parts of 1024 characters each. Release, environment, and hostname are cut to 255 characters.
+
+Queued events are flushed automatically at process exit. Call `Cronitor.flush(timeout: 2.0)` to flush earlier, for example at the end of a short-lived worker or serverless handler.
+
+The exit flush waits at most 2 seconds; events still queued after that are dropped. A process that leaves through `exit!` runs no exit handlers, so a forked worker that ends that way (Resque's default for its job processes) must call `Cronitor.flush` before it exits:
+
+```ruby
+pid = fork do
+  run_job # captured events are queued in this child process
+  Cronitor.flush(timeout: 2.0)
+  exit!
+end
+Process.wait(pid)
+```
+
+### Exceptions inside `Cronitor.job`
+
+When a block passed to `Cronitor.job` raises an exception, Cronitor sends a best-effort `fail` ping, captures an unhandled exception event (when `Cronitor.ingest_key` is configured and auto-capture is enabled) bound to the same monitor key and series, and continues to re-raise the original exception.
+
+An exception that was already sent, by `capture_exception` inside the block or by a nested `Cronitor.job`, is not sent a second time. Nested jobs send one event, bound to the innermost job.
+
+Auto-capture defaults to `true`. Turn it off globally or per call:
+
+```ruby
+Cronitor.capture_exceptions = false
+
+Cronitor.job('import-orders', capture_exceptions: false) do
+  import_orders
+end
+```
+
+Exceptions and messages captured while `Cronitor.job` runs are bound to that monitor and run series automatically via thread-local state. New threads spawned inside a job do not inherit this binding, so pass `monitor:` and `series:` explicitly from worker threads.
+
+### Managing Error Apps and Error Groups
+
+Use `Cronitor::ErrorApp` and `Cronitor::ErrorGroup` with your REST API key (`Cronitor.api_key`):
+
+```ruby
+require 'cronitor'
+
+Cronitor.api_key = 'api_key_123'
+
+# Create and manage Error Apps
+app = Cronitor::ErrorApp.create(name: 'Billing API')
+puts "#{app.key} #{app.ingest_key} #{app.ingest_url}"
+
+apps = Cronitor::ErrorApp.list(page: 1, page_size: 50)
+all_apps = Cronitor::ErrorApp.list(auto_paginate: true) # every page; page_size is at most 200
+app.update(name: 'Payments API')
+app.rotate_key # refreshes app.ingest_key; the old key stops working immediately
+app.delete
+
+# Query and triage Error Groups
+groups = Cronitor::ErrorGroup.list(app: 'app_0123456789abcdef', status: 'open', env: 'production')
+group = Cronitor::ErrorGroup.new('err_0123456789abcdef')
+puts group.data[:title]
+group.update(status: 'resolved', env: 'production')
+
+events = group.events(env: 'production', limit: 25)
+event = group.event(events['data'].first['event_id'])
+```
+
 ## Configuring Monitors
 
 ### YAML Configuration File
@@ -87,7 +196,7 @@ Cronitor.validate_config
 Cronitor.generate_config
 ```
 
-The `cronitor.yaml` file includes three top level keys `jobs`, `checks`, `heartbeats`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes).
+The `cronitor.yaml` file includes four top level keys `jobs`, `checks`, `heartbeats`, and `errors`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes). Monitors under `errors` have `type: 'error'`; their `error` object and `error.*` assertions are described in the [Errors API](https://cronitor.io/docs/errors-api#error-alerting-typeerror-monitors) documentation.
 
 ```yaml
 jobs:
@@ -129,6 +238,18 @@ heartbeats:
             alerts: ['deploys-slack']
             events: true # send alert when the event occurs
 
+errors:
+    billing-errors:
+        error: # which error events this monitor watches
+            apps:
+                - app_0123456789abcdef
+            level: [error, fatal]
+        assertions: # when it alerts
+            - error.new = 0
+            - error.group_count < 25 over 5 minutes
+        notify:
+            - devops-alert-pagerduty
+
 ```
 #### Async Uploads
 If you are working with large YAML files (300+ monitors), you may hit timeouts when trying to sync monitors in a single http request. This workload to be processed asynchronously by adding the key `async: true` to the config file. The request will immediately return a `batch_key`. If a `webhook_url` parameter is included, Cronitor will POST to that URL with the results of the background processing and will include the `batch_key` matching the one returned in the initial response.
@@ -160,6 +281,13 @@ monitors = [
       'response.code = 200',
       'response.time < 600ms'
     ]
+  },
+  {
+    type: 'error',
+    key: 'new-billing-errors',
+    error: { apps: ['app_0123456789abcdef'] },
+    assertions: ['error.new = 0'],
+    notify: ['devops-alerts-slack']
   }
 ]
 
@@ -216,12 +344,29 @@ require 'cronitor'
 Cronitor.api_key = 'apiKey123'
 Cronitor.api_version = '2020-10-01'
 Cronitor.environment = 'cluster_1_prod'
+Cronitor.ingest_key = '<ingest_key>' # or ENV['CRONITOR_INGEST_KEY']
+# host for telemetry pings and error events, defaults to https://cronitor.link, or ENV['CRONITOR_INGEST_URL']
+Cronitor.ingest_url = 'https://eu.cronitor.link'
+Cronitor.release = '5.4.0' # or ENV['CRONITOR_RELEASE']
+Cronitor.capture_exceptions = true # default true; controls Cronitor.job auto-capture
 
+# seconds allowed for calls to the Cronitor REST API
 Cronitor.timeout = 20 # defaults to 10 can also be set with ENV['CRONITOR_TIMEOUT']
 Cronitor.logger = nil # defaults to Logger.new($stdout)
-# faster timeout for potentially more time sensitive call
-Cronitor.ping_timeout = 10 # defaults to 5 can also be set with ENV['CRONITOR_PING_TIMEOUT']
+# seconds allowed for telemetry pings and error events
+Cronitor.ingest_timeout = 10 # defaults to 5 can also be set with ENV['CRONITOR_INGEST_TIMEOUT']
 ```
+
+## Upgrading to 6.0
+
+Version 6.0 adds error tracking and changes these existing behaviors:
+
+- **`Cronitor.telemetry_domain` and `CRONITOR_TELEMETRY_DOMAIN` are removed.** Telemetry pings and error events both go to `Cronitor.ingest_url` (`CRONITOR_INGEST_URL`), which defaults to `https://cronitor.link`. If you set a custom host, set `Cronitor.ingest_url` to it instead. EU accounts use `Cronitor.ingest_url = 'https://eu.cronitor.link'`. Calling `Cronitor.telemetry_domain=` raises `NoMethodError`. A `CRONITOR_TELEMETRY_DOMAIN` variable left in the environment is ignored and logs one warning when the gem loads; until you set the ingest URL, pings go to the default host.
+- **`Cronitor.ping_timeout` and `CRONITOR_PING_TIMEOUT` are renamed** to `Cronitor.ingest_timeout` and `CRONITOR_INGEST_TIMEOUT`. The value is in seconds, defaults to 5, and applies to pings and error events. Calling `Cronitor.ping_timeout=` raises `NoMethodError`. A `CRONITOR_PING_TIMEOUT` variable left in the environment is ignored and logs one warning. `Cronitor.timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API.
+- **`Cronitor.job` returns the value of its block.** It used to return the result of the `complete` ping (`true` or `false`). If you checked that return value, call `Cronitor::Monitor#ping` yourself.
+- **Timeouts set through the environment take effect.** `CRONITOR_TIMEOUT` and `CRONITOR_PING_TIMEOUT` used to be kept as Strings, which the HTTP client ignored (requests ran with its 60 second default), and `Cronitor.apply_config` raised with `CRONITOR_TIMEOUT` set. `Cronitor.timeout` and `Cronitor.ingest_timeout` now always return a positive number and fall back to their defaults (10 and 5 seconds) for any other value.
+
+Nothing else changes until you set `Cronitor.ingest_key` (`CRONITOR_INGEST_KEY`): without it no error events are sent and no background thread is started.
 
 ## Contributing
 

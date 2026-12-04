@@ -1,0 +1,829 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'webmock/rspec'
+require 'zlib'
+require 'stringio'
+require 'open3'
+require 'rbconfig'
+
+RSpec.describe 'Cronitor Error Tracking' do
+  let(:test_ingest_key) { 'ing_test123' }
+  let(:envelope_url) { 'https://cronitor.link/e' }
+  let(:test_api_key) { 'rest_api_key_123' }
+
+  around do |example|
+    saved = {
+      api_key: Cronitor.api_key,
+      api_version: Cronitor.api_version,
+      environment: Cronitor.environment,
+      ingest_key: Cronitor.ingest_key,
+      ingest_url: Cronitor.ingest_url,
+      ingest_timeout: Cronitor.ingest_timeout,
+      timeout: Cronitor.timeout,
+      release: Cronitor.release,
+      capture_exceptions: Cronitor.capture_exceptions,
+      logger: Cronitor.logger,
+      config: Cronitor.config
+    }
+    previous_transport = Cronitor::Ingest.set_transport(Cronitor::Ingest::Transport.new)
+    Cronitor.logger = Logger.new(StringIO.new)
+    Cronitor.ingest_key = nil
+    Cronitor.ingest_url = 'https://cronitor.link'
+    Cronitor.release = nil
+    Cronitor.environment = nil
+    Cronitor.capture_exceptions = true
+    Cronitor.api_key = test_api_key
+    Cronitor.api_version = nil
+
+    example.run
+  ensure
+    Cronitor.flush(timeout: 1.0)
+    Cronitor::Ingest.set_transport(previous_transport)
+    saved.each { |k, v| Cronitor.public_send("#{k}=", v) }
+    WebMock.reset!
+  end
+
+  def decode_envelope(gzipped_body)
+    raw = Zlib::GzipReader.new(StringIO.new(gzipped_body)).read
+    lines = raw.split("\n")
+    {
+      headers: JSON.parse(lines[0]),
+      item_headers: JSON.parse(lines[1]),
+      payload: JSON.parse(lines[2])
+    }
+  end
+
+  describe 'environment configuration' do
+    it 'reads the ingest key from CRONITOR_INGEST_KEY' do
+      lib = File.expand_path('../lib', __dir__)
+      out, status = Open3.capture2e(
+        { 'CRONITOR_INGEST_KEY' => '0123456789abcdef0123456789abcdef' },
+        RbConfig.ruby, '-I', lib, '-e', "require 'cronitor'; print Cronitor.ingest_key"
+      )
+      expect(status).to be_success, out
+      expect(out).to eq('0123456789abcdef0123456789abcdef')
+    end
+
+    it 'reads CRONITOR_INGEST_TIMEOUT and warns once about CRONITOR_PING_TIMEOUT' do
+      lib = File.expand_path('../lib', __dir__)
+      out, status = Open3.capture2e(
+        { 'CRONITOR_PING_TIMEOUT' => '9', 'CRONITOR_INGEST_TIMEOUT' => '7' },
+        RbConfig.ruby, '-I', lib, '-e', "require 'cronitor'; puts Cronitor.ingest_timeout"
+      )
+      expect(status).to be_success, out
+      warnings = out.lines.grep(/CRONITOR_PING_TIMEOUT/)
+      expect(warnings.length).to eq(1)
+      expect(warnings.first).to include('WARN', 'CRONITOR_INGEST_TIMEOUT')
+      expect(out.lines.last).to eq("7.0\n")
+    end
+
+    it 'warns once about CRONITOR_TELEMETRY_DOMAIN and does not use it' do
+      lib = File.expand_path('../lib', __dir__)
+      out, status = Open3.capture2e(
+        { 'CRONITOR_TELEMETRY_DOMAIN' => 'eu.cronitor.link', 'CRONITOR_INGEST_URL' => nil },
+        RbConfig.ruby, '-I', lib, '-e',
+        "require 'cronitor'; 2.times { puts Cronitor::Monitor.new('k', api_key: 'a').ping_api_url }"
+      )
+      expect(status).to be_success, out
+      warnings = out.lines.grep(/CRONITOR_TELEMETRY_DOMAIN/)
+      expect(warnings.length).to eq(1)
+      expect(warnings.first).to include('WARN', 'CRONITOR_INGEST_URL', 'https://eu.cronitor.link')
+      expect(out.lines.last(2)).to eq(["https://cronitor.link/p/a/k\n"] * 2)
+    end
+  end
+
+  describe 'timeouts' do
+    it 'has no ping_timeout setting' do
+      expect(Cronitor).not_to respond_to(:ping_timeout=)
+    end
+
+    it 'uses ingest_timeout for pings and envelopes' do
+      Cronitor.ingest_timeout = 2.5
+      Cronitor.ingest_key = test_ingest_key
+      envelope_timeout = nil
+      Cronitor::Ingest.set_transport(
+        Cronitor::Ingest::Transport.new(
+          send: lambda do |_url, _data, _headers, timeout|
+            envelope_timeout = timeout
+            Struct.new(:code, :headers).new(200, {})
+          end
+        )
+      )
+      expect(HTTParty).to receive(:get)
+        .with('https://cronitor.link/p/key/nightly-import', hash_including(timeout: 2.5))
+        .and_return(instance_double(HTTParty::Response, code: 200))
+
+      Cronitor::Monitor.new('nightly-import', api_key: 'key').ping
+      Cronitor.capture_message('timed')
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(envelope_timeout).to eq(2.5)
+    end
+
+    it 'reads numbers given as strings and falls back to the default for a bad value' do
+      Cronitor.ingest_timeout = '7.5'
+      Cronitor.timeout = '20'
+      expect([Cronitor.ingest_timeout, Cronitor.timeout]).to eq([7.5, 20])
+
+      ['abc', '', nil, 0, -3, Float::NAN, Float::INFINITY, [5]].each do |bad|
+        Cronitor.ingest_timeout = bad
+        Cronitor.timeout = bad
+        expect([Cronitor.ingest_timeout, Cronitor.timeout]).to eq([5, 10])
+      end
+    end
+  end
+
+  describe 'ingest key and URL' do
+    it 'has no DSN setting' do
+      expect(Cronitor).not_to respond_to(:dsn=)
+      expect(Cronitor::Ingest).not_to respond_to(:parse_dsn)
+    end
+
+    it 'has no telemetry_domain setting' do
+      expect(Cronitor).not_to respond_to(:telemetry_domain=)
+    end
+
+    it 'sends pings and envelopes to the ingest URL' do
+      Cronitor.ingest_url = 'eu.cronitor.link'
+
+      expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping_api_url).to eq(
+        'https://eu.cronitor.link/p/key/nightly-import'
+      )
+      expect(Cronitor::Ingest.credentials_from_key('ing_abc123')[1]).to eq('https://eu.cronitor.link/e')
+    end
+
+    it 'keeps a path prefix in the ping URL' do
+      Cronitor.ingest_url = 'http://localhost:9100/proxy/'
+
+      expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping_api_url).to eq(
+        'http://localhost:9100/proxy/p/key/nightly-import'
+      )
+    end
+
+    it 'pings the default host when the ingest URL is empty' do
+      [nil, '', '  '].each do |empty|
+        Cronitor.ingest_url = empty
+        expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping_api_url).to eq(
+          'https://cronitor.link/p/key/nightly-import'
+        )
+      end
+    end
+
+    it 'does not ping when the ingest URL is invalid' do
+      Cronitor.ingest_url = 'ftp://cronitor.link'
+      log = StringIO.new
+      Cronitor.logger = Logger.new(log)
+
+      expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping).to be(false)
+      expect(WebMock).not_to have_requested(:any, /.*/)
+      expect(log.string).to include('Cronitor.ingest_url')
+      expect(log.string).not_to include('/p/key')
+    end
+
+    it 'posts to /e on the default host' do
+      expect(Cronitor::Ingest.credentials_from_key('ing_abc123')).to eq(
+        ['ing_abc123', 'https://cronitor.link/e', 'https://ing_abc123@cronitor.link/1']
+      )
+    end
+
+    it 'supports a custom host, port and path prefix' do
+      expect(Cronitor::Ingest.credentials_from_key('dev_key', 'http://localhost:9100/proxy/')).to eq(
+        ['dev_key', 'http://localhost:9100/proxy/e', 'http://dev_key@localhost:9100/proxy/1']
+      )
+    end
+
+    it 'returns nil for an empty or non-string key' do
+      [nil, '', '   ', 123].each do |bad|
+        expect(Cronitor::Ingest.credentials_from_key(bad)).to be_nil
+      end
+    end
+  end
+
+  describe 'gzipped envelope transport' do
+    it 'sends gzipped Sentry envelope with expected headers and no Authorization header' do
+      Cronitor.ingest_key = test_ingest_key
+      Cronitor.api_key = 'secret_rest_api_key'
+      Cronitor.release = '5.4.0'
+      Cronitor.environment = 'production'
+
+      captured_req = nil
+      stub = stub_request(:post, envelope_url).to_return do |req|
+        captured_req = req
+        { status: 200, body: '{}' }
+      end
+
+      event_id = Cronitor.capture_message('hello world', level: 'warn')
+      expect(event_id).to match(/\A[0-9a-f]{32}\z/)
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(stub).to have_been_requested.once
+
+      expect(captured_req.headers['Content-Type']).to eq('application/x-sentry-envelope')
+      expect(captured_req.headers['Content-Encoding']).to eq('gzip')
+      expect(captured_req.headers['User-Agent']).to eq('cronitor-ruby')
+      expect(captured_req.headers['X-Sentry-Auth']).to eq(
+        "Sentry sentry_key=ing_test123, sentry_version=7, sentry_client=cronitor-ruby/#{Cronitor::VERSION}"
+      )
+      expect(captured_req.headers).not_to have_key('Authorization')
+
+      decoded = decode_envelope(captured_req.body)
+      expect(decoded[:headers]['event_id']).to eq(event_id)
+      expect(decoded[:headers]['dsn']).to eq('https://ing_test123@cronitor.link/1')
+      expect(decoded[:headers]['sdk']).to eq('name' => 'cronitor-ruby', 'version' => Cronitor::VERSION)
+      expect(decoded[:item_headers]['type']).to eq('event')
+      expect(decoded[:item_headers]['content_type']).to eq('application/json')
+      expect(decoded[:payload]['level']).to eq('warning')
+      expect(decoded[:payload]['platform']).to eq('ruby')
+      expect(decoded[:payload]['release']).to eq('5.4.0')
+      expect(decoded[:payload]['environment']).to eq('production')
+    end
+
+    it 'does not fall back to api_key when the ingest key is missing' do
+      Cronitor.api_key = 'rest_api_key_only'
+
+      event_id = Cronitor.capture_message('should not send')
+      expect(event_id).to be_nil
+      expect(Cronitor.flush(timeout: 1.0)).to be(true)
+      expect(WebMock).not_to have_requested(:any, /cronitor/)
+    end
+
+    it 'swallows HTTP 500 and 429 transport failures without raising' do
+      Cronitor.ingest_key = test_ingest_key
+      stub_request(:post, envelope_url).to_return(
+        { status: 500, body: 'server error' },
+        { status: 429, headers: { 'Retry-After' => '30' }, body: 'rate limited' }
+      )
+
+      expect(Cronitor.capture_message('first')).to be_a(String)
+      expect(Cronitor.capture_message('second')).to be_a(String)
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      expect(Cronitor.capture_message('dropped while rate limited')).to be_a(String)
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(WebMock).to have_requested(:post, envelope_url).twice
+    end
+
+    it 'does not follow a redirect to another host' do
+      Cronitor.ingest_key = test_ingest_key
+      stub_request(:post, envelope_url).to_return(status: 302, headers: { 'Location' => 'https://other.example/e' })
+      other = stub_request(:any, 'https://other.example/e').to_return(status: 200, body: '{}')
+
+      Cronitor.capture_message('redirected')
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      expect(WebMock).to have_requested(:post, envelope_url).once
+      expect(other).not_to have_been_requested
+    end
+
+    it 'logs a failed send once until a send succeeds' do
+      Cronitor.ingest_key = test_ingest_key
+      log = StringIO.new
+      Cronitor.logger = Logger.new(log)
+      stub_request(:post, envelope_url)
+        .to_raise(Errno::ECONNREFUSED).then
+        .to_return(status: 500).then
+        .to_return(status: 200, body: '{}').then
+        .to_return(status: 500).then
+        .to_raise(Errno::ECONNREFUSED)
+
+      5.times { Cronitor.capture_message('failing') }
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      expect(WebMock).to have_requested(:post, envelope_url).times(5)
+      expect(log.string.lines.length).to eq(2)
+      expect(log.string.lines.first).to include('WARN', 'Connection refused')
+      expect(log.string.lines.last).to include('WARN', 'HTTP 500')
+    end
+
+    it 'reports a rejected ingest key once, as an error' do
+      Cronitor.ingest_key = test_ingest_key
+      log = StringIO.new
+      Cronitor.logger = Logger.new(log)
+      stub_request(:post, envelope_url).to_return(status: 401, body: 'unauthorized')
+
+      3.times { Cronitor.capture_message('rejected') }
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      expect(WebMock).to have_requested(:post, envelope_url).times(3)
+      expect(log.string.lines.grep(/ERROR.*Cronitor\.ingest_key/).length).to eq(1)
+      expect(log.string.lines.length).to eq(1)
+    end
+  end
+
+  describe 'capture_exception' do
+    it 'captures exception with backtrace, source context, and cause chain' do
+      Cronitor.ingest_key = test_ingest_key
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+
+      event_id = nil
+      begin
+        begin
+          raise ArgumentError, 'root cause'
+        rescue ArgumentError
+          raise RuntimeError, 'outer failure'
+        end
+      rescue RuntimeError
+        event_id = Cronitor.capture_exception(monitor: 'nightly-sync', tags: { region: 'us-east-1' })
+      end
+
+      expect(event_id).to be_a(String)
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      payload = decode_envelope(captured_body)[:payload]
+      expect(payload['tags']['cronitor.monitor']).to eq('nightly-sync')
+      expect(payload['tags']['region']).to eq('us-east-1')
+
+      values = payload['exception']['values']
+      expect(values.length).to eq(2)
+      expect(values[0]['type']).to eq('ArgumentError')
+      expect(values[0]['value']).to eq('root cause')
+      expect(values[1]['type']).to eq('RuntimeError')
+      expect(values[1]['value']).to eq('outer failure')
+
+      frames = values[1]['stacktrace']['frames']
+      expect(frames).not_to be_empty
+      last_frame = frames.last
+      expect(last_frame['filename']).to include('error_tracking_spec.rb')
+      expect(last_frame['lineno']).to be_a(Integer)
+      expect(last_frame['context_line']).to include('outer failure')
+      expect(last_frame['in_app']).to be(true)
+    end
+
+    it 'keeps the event when a backtrace path cannot be expanded' do
+      Cronitor.ingest_key = test_ingest_key
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+      error = StandardError.new('odd path')
+      error.set_backtrace(["~cronitor_no_such_user/app.rb:3:in `run'"])
+
+      expect(Cronitor.capture_exception(error)).to be_a(String)
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      frame = decode_envelope(captured_body)[:payload]['exception']['values'].last['stacktrace']['frames'].last
+      expect(frame).to include('abs_path' => '~cronitor_no_such_user/app.rb', 'lineno' => 3, 'function' => 'run')
+    end
+
+    it 'returns nil when called with no exception outside rescue' do
+      Cronitor.ingest_key = test_ingest_key
+      expect(Cronitor.capture_exception).to be_nil
+    end
+
+    it 'supports monitor-bound capture without raising' do
+      Cronitor.ingest_key = test_ingest_key
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+
+      monitor = Cronitor::Monitor.new('billing-job', env: 'staging')
+      event_id = monitor.capture_exception(StandardError.new('charge failed'))
+      expect(event_id).to be_a(String)
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      payload = decode_envelope(captured_body)[:payload]
+      expect(payload['tags']['cronitor.monitor']).to eq('billing-job')
+      expect(payload['environment']).to eq('staging')
+    end
+  end
+
+  describe 'capture_message' do
+    it 'captures message with fingerprint, extra, and strict JSON for non-finite floats' do
+      Cronitor.ingest_key = test_ingest_key
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+
+      event_id = Cronitor.capture_message(
+        'Disk 90% full',
+        level: 'critical',
+        tags: { host: 'worker-1' },
+        extra: { mount: '/var', ratio: Float::NAN, limit: Float::INFINITY },
+        fingerprint: 'disk-space-warning'
+      )
+
+      expect(event_id).to be_a(String)
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      payload = decode_envelope(captured_body)[:payload]
+      expect(payload).not_to have_key('exception')
+      expect(payload['level']).to eq('fatal')
+      expect(payload['message']).to eq('formatted' => 'Disk 90% full')
+      expect(payload['fingerprint']).to eq(['disk-space-warning'])
+      expect(payload['extra']['mount']).to eq('/var')
+      expect(payload['extra']['ratio']).to eq('NaN')
+      expect(payload['extra']['limit']).to eq('Infinity')
+    end
+
+    it 'accepts array fingerprints' do
+      Cronitor.ingest_key = test_ingest_key
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+
+      Cronitor.capture_message('grouped', fingerprint: %w[import timeout])
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      payload = decode_envelope(captured_body)[:payload]
+      expect(payload['fingerprint']).to eq(%w[import timeout])
+    end
+
+    it 'caps fingerprint, release, environment and server_name' do
+      Cronitor.ingest_key = test_ingest_key
+      big = 'x' * (2 * 1024 * 1024)
+      Cronitor.release = big
+      allow(Socket).to receive(:gethostname).and_return(big)
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+
+      Cronitor::Monitor.new('import-orders', env: big).capture_message('big', fingerprint: Array.new(40, big))
+      expect(Cronitor.flush(timeout: 5.0)).to be(true)
+
+      payload = decode_envelope(captured_body)[:payload]
+      expect(payload['fingerprint'].map(&:length)).to eq([1024] * 32)
+      expect(payload['release'].length).to eq(255)
+      expect(payload['environment'].length).to eq(255)
+      expect(payload['server_name'].length).to eq(255)
+    end
+  end
+
+  describe 'Cronitor.job integration' do
+    before do
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
+    end
+
+    it 'auto-captures unhandled exceptions and re-raises the original exception' do
+      Cronitor.ingest_key = test_ingest_key
+      captured_body = nil
+      stub = stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+
+      expect do
+        Cronitor.job('nightly-import') do
+          raise StandardError, 'db timeout'
+        end
+      end.to raise_error(StandardError, 'db timeout')
+
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(stub).to have_been_requested.once
+
+      payload = decode_envelope(captured_body)[:payload]
+      expect(payload['tags']['cronitor.monitor']).to eq('nightly-import')
+      expect(payload['tags']['cronitor.series']).not_to be_nil
+      exc = payload['exception']['values'].last
+      expect(exc['mechanism']).to eq('type' => 'cronitor.job', 'handled' => false)
+    end
+
+    it 'leaves its own frame out of the captured stack trace' do
+      Cronitor.ingest_key = test_ingest_key
+      captured_body = nil
+      stub_request(:post, envelope_url).to_return do |req|
+        captured_body = req.body
+        { status: 200, body: '{}' }
+      end
+
+      expect do
+        Cronitor.job('nightly-import') { raise StandardError.new('db timeout') }
+      end.to raise_error(StandardError, 'db timeout')
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      frames = decode_envelope(captured_body)[:payload]['exception']['values'].last['stacktrace']['frames']
+      paths = frames.map { |frame| frame['abs_path'] }
+      expect(paths).to include(__FILE__)
+      expect(paths).not_to include(File.expand_path('../lib/cronitor.rb', __dir__))
+    end
+
+    it 'sends one event when the block captures an exception and re-raises it' do
+      Cronitor.ingest_key = test_ingest_key
+      bodies = []
+      stub_request(:post, envelope_url).to_return do |req|
+        bodies << req.body
+        { status: 200, body: '{}' }
+      end
+
+      expect do
+        Cronitor.job('nightly-import') do
+          raise StandardError.new('db timeout')
+        rescue StandardError => e
+          Cronitor.capture_exception(e)
+          raise
+        end
+      end.to raise_error(StandardError, 'db timeout')
+
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(bodies.length).to eq(1)
+      exc = decode_envelope(bodies.first)[:payload]['exception']['values'].last
+      expect(exc['mechanism']).to eq('type' => 'generic', 'handled' => true)
+    end
+
+    it 'sends one event, bound to the inner job, when nested jobs fail' do
+      Cronitor.ingest_key = test_ingest_key
+      bodies = []
+      stub_request(:post, envelope_url).to_return do |req|
+        bodies << req.body
+        { status: 200, body: '{}' }
+      end
+
+      expect do
+        Cronitor.job('outer-job') do
+          Cronitor.job('inner-job') { raise StandardError.new('db timeout') }
+        end
+      end.to raise_error(StandardError, 'db timeout')
+
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(bodies.length).to eq(1)
+      expect(decode_envelope(bodies.first)[:payload]['tags']['cronitor.monitor']).to eq('inner-job')
+    end
+
+    it 'sends an event for every explicit capture of the same exception' do
+      Cronitor.ingest_key = test_ingest_key
+      stub = stub_request(:post, envelope_url).to_return(status: 200, body: '{}')
+      error = StandardError.new('db timeout')
+
+      2.times { expect(Cronitor.capture_exception(error)).to be_a(String) }
+
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(stub).to have_been_requested.twice
+    end
+
+    it 'raises the block exception when auto-capture itself fails' do
+      Cronitor.ingest_key = test_ingest_key
+      allow(Cronitor::Capture).to receive(:_capture_exception).and_raise(TypeError, 'capture bug')
+
+      expect do
+        Cronitor.job('nightly-import') { raise StandardError.new('db timeout') }
+      end.to raise_error(StandardError, 'db timeout')
+    end
+
+    it 'returns the block result on success' do
+      result = Cronitor.job('ok-job') { 42 }
+      expect(result).to eq(42)
+    end
+
+    it 'supports per-call opt-out via capture_exceptions: false' do
+      Cronitor.ingest_key = test_ingest_key
+      stub = stub_request(:post, envelope_url).to_return(status: 200, body: '{}')
+
+      expect do
+        Cronitor.job('opt-out-job', capture_exceptions: false) do
+          raise StandardError, 'ignored'
+        end
+      end.to raise_error(StandardError, 'ignored')
+
+      expect(Cronitor.flush(timeout: 1.0)).to be(true)
+      expect(stub).not_to have_been_requested
+    end
+
+    it 'supports global opt-out via Cronitor.capture_exceptions = false' do
+      Cronitor.ingest_key = test_ingest_key
+      Cronitor.capture_exceptions = false
+      stub = stub_request(:post, envelope_url).to_return(status: 200, body: '{}')
+
+      expect do
+        Cronitor.job('global-opt-out') { raise StandardError, 'ignored' }
+      end.to raise_error(StandardError, 'ignored')
+
+      expect(Cronitor.flush(timeout: 1.0)).to be(true)
+      expect(stub).not_to have_been_requested
+    end
+
+    it 'skips auto-capture when no ingest key is configured' do
+      expect(Cronitor::Capture).not_to receive(:_capture_exception)
+
+      expect do
+        Cronitor.job('no-key-job') { raise StandardError, 'still re-raised' }
+      end.to raise_error(StandardError, 'still re-raised')
+    end
+  end
+
+  describe 'Cronitor.flush' do
+    it 'returns false when the worker does not drain before timeout' do
+      gate = Queue.new
+      slow_transport = Cronitor::Ingest::Transport.new(
+        send: lambda do |_url, _data, _headers, _timeout|
+          gate.pop
+          Struct.new(:code, :headers).new(200, {})
+        end
+      )
+      Cronitor::Ingest.set_transport(slow_transport)
+      Cronitor.ingest_key = test_ingest_key
+
+      expect(Cronitor.capture_message('slow')).to be_a(String)
+      expect(Cronitor.flush(timeout: 0.05)).to be(false)
+
+      gate.push(:release)
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+    end
+  end
+
+  describe 'ErrorApp and ErrorGroup REST resources' do
+    it 'creates, lists, updates, rotates key, and deletes an ErrorApp' do
+      stub_request(:post, 'https://cronitor.io/api/error-apps')
+        .with(
+          basic_auth: [test_api_key, ''],
+          body: { name: 'Billing API' }.to_json
+        )
+        .to_return(
+          status: 201,
+          body: { key: 'app_123', name: 'Billing API', ingest_key: 'ing_1', ingest_url: 'https://cronitor.link' }.to_json
+        )
+
+      app = Cronitor::ErrorApp.create(name: 'Billing API')
+      expect(app.key).to eq('app_123')
+      expect(app.ingest_key).to eq('ing_1')
+
+      stub_request(:patch, 'https://cronitor.io/api/error-apps/app_123')
+        .with(body: { name: 'Payments API' }.to_json)
+        .to_return(
+          status: 200,
+          body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_1', ingest_url: 'https://cronitor.link' }.to_json
+        )
+
+      app.update(name: 'Payments API')
+      expect(app.name).to eq('Payments API')
+
+      stub_request(:post, 'https://cronitor.io/api/error-apps/app_123/rotate-key')
+        .to_return(
+          status: 200,
+          body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_2', ingest_url: 'https://cronitor.link' }.to_json
+        )
+
+      rotated = app.rotate_key
+      expect(rotated).to equal(app)
+      expect(app.ingest_key).to eq('ing_2')
+
+      stub_request(:delete, 'https://cronitor.io/api/error-apps/app_123')
+        .to_return(status: 204, body: '')
+
+      expect(app.delete).to be(true)
+    end
+
+    it 'auto-paginates ErrorApp.list and guards against non-positive page_size' do
+      stub_request(:get, 'https://cronitor.io/api/error-apps')
+        .with(query: { page: '1', pageSize: '2' })
+        .to_return(status: 200, body: { error_apps: [{ key: 'app_1' }, { key: 'app_2' }] }.to_json)
+      stub_request(:get, 'https://cronitor.io/api/error-apps')
+        .with(query: { page: '2', pageSize: '2' })
+        .to_return(status: 200, body: { error_apps: [{ key: 'app_3' }] }.to_json)
+
+      apps = Cronitor::ErrorApp.list(page: 1, page_size: 2, auto_paginate: true)
+      expect(apps.map(&:key)).to eq(%w[app_1 app_2 app_3])
+
+      zero_stub = stub_request(:get, 'https://cronitor.io/api/error-apps')
+                  .with(query: { page: '1', pageSize: '50' })
+                  .to_return(status: 200, body: { apps: Array.new(50) { |i| { key: "app_#{i}" } } }.to_json)
+
+      guarded = Cronitor::ErrorApp.list(page_size: 0, auto_paginate: true)
+      expect(guarded.length).to eq(50)
+      expect(zero_stub).to have_been_requested.once
+    end
+
+    it 'does not loop on fractional or non-finite page_size with auto_paginate' do
+      expect(Cronitor::ErrorTrackingAPI.positive_page_size?(0.5)).to be(false)
+      expect(Cronitor::ErrorTrackingAPI.positive_page_size?(Float::INFINITY)).to be(false)
+      expect(Cronitor::ErrorTrackingAPI.positive_page_size?(Float::NAN)).to be(false)
+      expect(Cronitor::ErrorTrackingAPI.normalize_page_size(0.5)).to eq(50)
+      expect(Cronitor::ErrorTrackingAPI.normalize_page_size(Float::INFINITY)).to eq(50)
+
+      app_stub = stub_request(:get, 'https://cronitor.io/api/error-apps')
+                 .with(query: { page: '1', pageSize: '50' })
+                 .to_return(status: 200, body: { apps: Array.new(50) { |i| { key: "app_#{i}" } } }.to_json)
+
+      apps = Cronitor::ErrorApp.list(page_size: 0.5, auto_paginate: true)
+      expect(apps.length).to eq(50)
+      expect(app_stub).to have_been_requested.once
+
+      group_stub = stub_request(:get, 'https://cronitor.io/api/errors')
+                   .with(query: { 'page' => '1', 'pageSize' => '50' })
+                   .to_return(status: 200, body: { errors: Array.new(50) { |i| { key: "err_#{i}" } } }.to_json)
+
+      groups = Cronitor::ErrorGroup.list(page_size: 0.5, auto_paginate: true)
+      expect(groups.length).to eq(50)
+      expect(group_stub).to have_been_requested.once
+    end
+
+    it 'returns every row when auto-paginating with a page size above the API maximum' do
+      clamped_page = lambda do |request|
+        query = request.uri.query_values
+        size = [query['pageSize'].to_i, 200].min
+        first = (query['page'].to_i - 1) * size
+        rows = (first...[first + size, 250].min).map { |i| { key: "row_#{i}" } }
+        { status: 200, body: { page: query['page'].to_i, page_size: size, total_count: 250, data: rows }.to_json }
+      end
+      stub_request(:get, 'https://cronitor.io/api/error-apps').with(query: hash_including({})).to_return(clamped_page)
+      stub_request(:get, 'https://cronitor.io/api/errors').with(query: hash_including({})).to_return(clamped_page)
+
+      expect(Cronitor::ErrorApp.list(page_size: 500, auto_paginate: true).length).to eq(250)
+      expect(Cronitor::ErrorGroup.list(page_size: 500, auto_paginate: true).length).to eq(250)
+    end
+
+    it 'raises ErrorAppNotFound on 404' do
+      stub_request(:get, 'https://cronitor.io/api/error-apps/missing')
+        .to_return(status: 404, body: 'Not Found')
+
+      expect { Cronitor::ErrorApp.new('missing').data }.to raise_error(Cronitor::ErrorAppNotFound)
+    end
+
+    it 'lists, fetches, updates ErrorGroups and retrieves events' do
+      stub_request(:get, 'https://cronitor.io/api/errors')
+        .with(
+          query: {
+            'app' => 'app_123',
+            'env' => 'production',
+            'status' => 'open',
+            'end' => '2026-01-02T00:00:00Z',
+            'orderBy' => 'last_seen',
+            'page' => '1',
+            'pageSize' => '25'
+          }
+        )
+        .to_return(
+          status: 200,
+          body: { errors: [{ key: 'err_1', title: 'ZeroDivisionError' }] }.to_json
+        )
+
+      groups = Cronitor::ErrorGroup.list(
+        app: 'app_123',
+        env: 'production',
+        status: 'open',
+        end: '2026-01-02T00:00:00Z',
+        order_by: 'last_seen',
+        page_size: 25
+      )
+      expect(groups.length).to eq(1)
+      expect(groups.first.key).to eq('err_1')
+
+      stub_request(:patch, 'https://cronitor.io/api/errors/err_1')
+        .with(body: { status: 'resolved', env: 'production' }.to_json)
+        .to_return(status: 200, body: { key: 'err_1', status: 'resolved' }.to_json)
+
+      group = Cronitor::ErrorGroup.new('err_1')
+      group.update(status: 'resolved', env: 'production')
+      expect(group.data[:status]).to eq('resolved')
+
+      stub_request(:get, 'https://cronitor.io/api/errors/err_1/events')
+        .with(query: { 'limit' => '10', 'env' => 'production' })
+        .to_return(status: 200, body: { data: [{ event_id: 'evt_1' }] }.to_json)
+
+      events = group.events(env: 'production', limit: 10)
+      expect(events['data'].first['event_id']).to eq('evt_1')
+
+      stub_request(:get, 'https://cronitor.io/api/errors/err_1/events/evt_1')
+        .to_return(status: 200, body: { event_id: 'evt_1', level: 'error' }.to_json)
+
+      event = group.event('evt_1')
+      expect(event['event_id']).to eq('evt_1')
+    end
+
+    it 'raises ErrorGroupNotFound on 404' do
+      stub_request(:get, 'https://cronitor.io/api/errors/missing')
+        .to_return(status: 404, body: 'Not Found')
+
+      expect { Cronitor::ErrorGroup.new('missing').data }.to raise_error(Cronitor::ErrorGroupNotFound)
+    end
+  end
+
+  describe 'error monitor type and YAML config' do
+    it 'accepts errors as a top-level YAML key in read_config' do
+      data = Cronitor.read_config('./spec/support/cronitor.yaml')
+      expect(data['errors']['billing-errors']['assertions']).to include('error.new = 0')
+    end
+
+    it 'names the monitor type error and its YAML key errors' do
+      expect(Cronitor::MONITOR_TYPES).to include('error')
+      expect(Cronitor::YAML_KEYS).to eq(%w[jobs heartbeats checks errors])
+    end
+
+    it 'supports type: error in Monitor.put' do
+      error_monitor = {
+        type: 'error',
+        key: 'new-billing-errors',
+        error: { apps: ['app_0123456789abcdef'] },
+        assertions: ['error.new = 0'],
+        notify: ['devops-alerts-slack']
+      }
+      stub_request(:put, 'https://cronitor.io/api/monitors')
+        .with(body: { monitors: [error_monitor], rollback: false }.to_json)
+        .to_return(status: 200, body: { monitors: [error_monitor] }.to_json)
+
+      monitor = Cronitor::Monitor.put(error_monitor)
+      expect(monitor.key).to eq('new-billing-errors')
+      expect(monitor.data[:type]).to eq('error')
+    end
+  end
+end
