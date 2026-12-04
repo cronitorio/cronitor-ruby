@@ -9,7 +9,6 @@ module Cronitor
   module Ingest
     SDK_NAME = 'cronitor-ruby'
     MAX_QUEUE_SIZE = 1000
-    SEND_TIMEOUT = 5
     MAX_RETRY_AFTER = 60.0
     ATEXIT_FLUSH_TIMEOUT = 2.0
     MAX_EVENT_BYTES = 900 * 1024
@@ -442,7 +441,8 @@ module Cronitor
         end
 
         begin
-          response = @send.call(url, Ingest.gzip_bytes(body), Ingest.request_headers(ingest_key), SEND_TIMEOUT)
+          headers = Ingest.request_headers(ingest_key)
+          response = @send.call(url, Ingest.gzip_bytes(body), headers, Cronitor.ingest_timeout)
         rescue StandardError => e
           Cronitor.logger&.warn("Cronitor could not send an envelope to #{url}: #{e}")
           return

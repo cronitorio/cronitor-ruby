@@ -65,7 +65,7 @@ monitor.ping(state: 'complete', metrics: {count: 1000, error_count: 17, queue_de
 
 ## Error Tracking
 
-Cronitor captures exceptions and messages natively and sends them from a background thread, so your application is not blocked or interrupted by the network: requests time out after 5 seconds, transport failures are logged as warnings (a rejected ingest key is logged once, as an error), and capture methods never raise into your code.
+Cronitor captures exceptions and messages natively and sends them from a background thread, so your application is not blocked or interrupted by the network: requests time out after `Cronitor.ingest_timeout` (5 seconds by default), transport failures are logged as warnings (a rejected ingest key is logged once, as an error), and capture methods never raise into your code.
 
 Configure `Cronitor.ingest_key`, or set the `CRONITOR_INGEST_KEY` environment variable, using the ingest key from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`. `Cronitor.ingest_url` is optional and defaults to `https://cronitor.link`; it is the host for both telemetry pings and error events (EU accounts use `https://eu.cronitor.link`). Envelopes are posted to `/e`, and redirects are not followed:
 
@@ -348,10 +348,11 @@ Cronitor.ingest_url = 'https://eu.cronitor.link'
 Cronitor.release = '5.4.0' # or ENV['CRONITOR_RELEASE']
 Cronitor.capture_exceptions = true # default true; controls Cronitor.job auto-capture
 
+# seconds allowed for calls to the Cronitor REST API
 Cronitor.timeout = 20 # defaults to 10 can also be set with ENV['CRONITOR_TIMEOUT']
 Cronitor.logger = nil # defaults to Logger.new($stdout)
-# faster timeout for potentially more time sensitive call
-Cronitor.ping_timeout = 10 # defaults to 5 can also be set with ENV['CRONITOR_PING_TIMEOUT']
+# seconds allowed for telemetry pings and error events
+Cronitor.ingest_timeout = 10 # defaults to 5 can also be set with ENV['CRONITOR_INGEST_TIMEOUT']
 ```
 
 ## Contributing

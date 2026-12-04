@@ -19,6 +19,8 @@ RSpec.describe 'Cronitor Error Tracking' do
       environment: Cronitor.environment,
       ingest_key: Cronitor.ingest_key,
       ingest_url: Cronitor.ingest_url,
+      ingest_timeout: Cronitor.ingest_timeout,
+      timeout: Cronitor.timeout,
       release: Cronitor.release,
       capture_exceptions: Cronitor.capture_exceptions,
       logger: Cronitor.logger,
@@ -63,6 +65,19 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(out).to eq('0123456789abcdef0123456789abcdef')
     end
 
+    it 'reads CRONITOR_INGEST_TIMEOUT and warns once about CRONITOR_PING_TIMEOUT' do
+      lib = File.expand_path('../lib', __dir__)
+      out, status = Open3.capture2e(
+        { 'CRONITOR_PING_TIMEOUT' => '9', 'CRONITOR_INGEST_TIMEOUT' => '7' },
+        RbConfig.ruby, '-I', lib, '-e', "require 'cronitor'; puts Cronitor.ingest_timeout"
+      )
+      expect(status).to be_success, out
+      warnings = out.lines.grep(/CRONITOR_PING_TIMEOUT/)
+      expect(warnings.length).to eq(1)
+      expect(warnings.first).to include('WARN', 'CRONITOR_INGEST_TIMEOUT')
+      expect(out.lines.last).to eq("7.0\n")
+    end
+
     it 'warns once about CRONITOR_TELEMETRY_DOMAIN and does not use it' do
       lib = File.expand_path('../lib', __dir__)
       out, status = Open3.capture2e(
@@ -75,6 +90,46 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(warnings.length).to eq(1)
       expect(warnings.first).to include('WARN', 'CRONITOR_INGEST_URL', 'https://eu.cronitor.link')
       expect(out.lines.last(2)).to eq(["https://cronitor.link/p/a/k\n"] * 2)
+    end
+  end
+
+  describe 'timeouts' do
+    it 'has no ping_timeout setting' do
+      expect(Cronitor).not_to respond_to(:ping_timeout=)
+    end
+
+    it 'uses ingest_timeout for pings and envelopes' do
+      Cronitor.ingest_timeout = 2.5
+      Cronitor.ingest_key = test_ingest_key
+      envelope_timeout = nil
+      Cronitor::Ingest.set_transport(
+        Cronitor::Ingest::Transport.new(
+          send: lambda do |_url, _data, _headers, timeout|
+            envelope_timeout = timeout
+            Struct.new(:code, :headers).new(200, {})
+          end
+        )
+      )
+      expect(HTTParty).to receive(:get)
+        .with('https://cronitor.link/p/key/nightly-import', hash_including(timeout: 2.5))
+        .and_return(instance_double(HTTParty::Response, code: 200))
+
+      Cronitor::Monitor.new('nightly-import', api_key: 'key').ping
+      Cronitor.capture_message('timed')
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      expect(envelope_timeout).to eq(2.5)
+    end
+
+    it 'reads numbers given as strings and falls back to the default for a bad value' do
+      Cronitor.ingest_timeout = '7.5'
+      Cronitor.timeout = '20'
+      expect([Cronitor.ingest_timeout, Cronitor.timeout]).to eq([7.5, 20])
+
+      ['abc', '', nil, 0, -3, Float::NAN, Float::INFINITY, [5]].each do |bad|
+        Cronitor.ingest_timeout = bad
+        Cronitor.timeout = bad
+        expect([Cronitor.ingest_timeout, Cronitor.timeout]).to eq([5, 10])
+      end
     end
   end
 

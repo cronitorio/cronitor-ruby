@@ -157,7 +157,7 @@ module Cronitor
         response = HTTParty.get(
           ping_url,
           query: clean_params(params),
-          timeout: Cronitor.ping_timeout,
+          timeout: Cronitor.ingest_timeout,
           headers: Cronitor::Monitor::Headers::JSON,
           query_string_normalizer: lambda do |query|
             query.compact!
