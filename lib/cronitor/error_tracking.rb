@@ -3,6 +3,7 @@
 module Cronitor
   module ErrorTrackingAPI
     API_BASE_URL = 'https://cronitor.io'
+    MAX_PAGE_SIZE = 200
 
     class << self
       def require_api_key(api_key)
@@ -55,7 +56,7 @@ module Cronitor
       end
 
       def normalize_page_size(page_size)
-        positive_page_size?(page_size) ? page_size.to_i : 50
+        positive_page_size?(page_size) ? [page_size.to_i, MAX_PAGE_SIZE].min : 50
       end
 
       def request_timeout

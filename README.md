@@ -155,6 +155,7 @@ app = Cronitor::ErrorApp.create(name: 'Billing API')
 puts "#{app.key} #{app.ingest_key} #{app.ingest_url}"
 
 apps = Cronitor::ErrorApp.list(page: 1, page_size: 50)
+all_apps = Cronitor::ErrorApp.list(auto_paginate: true) # every page; page_size is at most 200
 app.update(name: 'Payments API')
 app.rotate_key # refreshes app.ingest_key; the old key stops working immediately
 app.delete

@@ -717,6 +717,21 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(group_stub).to have_been_requested.once
     end
 
+    it 'returns every row when auto-paginating with a page size above the API maximum' do
+      clamped_page = lambda do |request|
+        query = request.uri.query_values
+        size = [query['pageSize'].to_i, 200].min
+        first = (query['page'].to_i - 1) * size
+        rows = (first...[first + size, 250].min).map { |i| { key: "row_#{i}" } }
+        { status: 200, body: { page: query['page'].to_i, page_size: size, total_count: 250, data: rows }.to_json }
+      end
+      stub_request(:get, 'https://cronitor.io/api/error-apps').with(query: hash_including({})).to_return(clamped_page)
+      stub_request(:get, 'https://cronitor.io/api/errors').with(query: hash_including({})).to_return(clamped_page)
+
+      expect(Cronitor::ErrorApp.list(page_size: 500, auto_paginate: true).length).to eq(250)
+      expect(Cronitor::ErrorGroup.list(page_size: 500, auto_paginate: true).length).to eq(250)
+    end
+
     it 'raises ErrorAppNotFound on 404' do
       stub_request(:get, 'https://cronitor.io/api/error-apps/missing')
         .to_return(status: 404, body: 'Not Found')
