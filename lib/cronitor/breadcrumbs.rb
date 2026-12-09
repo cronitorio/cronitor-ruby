@@ -1,0 +1,187 @@
+# frozen_string_literal: true
+
+require 'logger'
+require 'net/http'
+require 'uri'
+
+module Cronitor
+  module Breadcrumbs
+    LOGGER_GUARD_KEY = :__cronitor_logger_breadcrumb_guard
+    HTTP_ACTIVE_KEY = :__cronitor_http_breadcrumb_active
+
+    SEVERITY_LEVELS = {
+      ::Logger::DEBUG => 'debug',
+      ::Logger::INFO => 'info',
+      ::Logger::WARN => 'warning',
+      ::Logger::ERROR => 'error',
+      ::Logger::FATAL => 'fatal'
+    }.freeze
+
+    CRONITOR_DOMAINS = %w[cronitor.io cronitor.link].freeze
+
+    module LoggerPatch
+      def add(severity, message = nil, progname = nil, &block)
+        return super unless Cronitor.ingest_key_configured?
+        return super if equal?(Cronitor.logger)
+        return super unless Cronitor.breadcrumbs_logger.include?(:logger)
+        return super if Thread.current[LOGGER_GUARD_KEY]
+
+        sev = severity || ::Logger::UNKNOWN
+        current_level = safe_logger_level
+        return super if current_level.is_a?(Integer) && sev < current_level
+
+        if message.nil? && block
+          evaluated = block.call
+          result = evaluated.nil? ? super(severity, nil, progname) { nil } : super(severity, evaluated, progname)
+          record_logger_breadcrumb(sev, evaluated, progname.nil? ? @progname : progname)
+        elsif message.nil?
+          result = super
+          record_logger_breadcrumb(sev, progname.nil? ? @progname : progname, @progname)
+        else
+          result = super
+          record_logger_breadcrumb(sev, message, progname.nil? ? @progname : progname)
+        end
+
+        result
+      end
+
+      private
+
+      def safe_logger_level
+        level
+      rescue StandardError
+        nil
+      end
+
+      def record_logger_breadcrumb(severity, message, progname)
+        Thread.current[LOGGER_GUARD_KEY] = true
+        text = format_breadcrumb_message(message)
+        return if text.empty?
+
+        category = progname.nil? || progname.to_s.empty? ? 'logger' : progname.to_s
+        Cronitor::Scope.current.add_breadcrumb(
+          text,
+          category: category,
+          level: SEVERITY_LEVELS[severity]
+        )
+      rescue StandardError
+        nil
+      ensure
+        Thread.current[LOGGER_GUARD_KEY] = false
+      end
+
+      def format_breadcrumb_message(message)
+        return '' if message.nil?
+
+        if message.is_a?(Exception)
+          "#{message.message} (#{message.class})".strip
+        else
+          message.to_s.strip
+        end
+      rescue StandardError
+        ''
+      end
+    end
+
+    module NetHttpPatch
+      def request(req, body = nil, &block)
+        return super unless Cronitor.ingest_key_configured?
+        return super unless Cronitor.breadcrumbs_logger.include?(:http)
+
+        active = Thread.current[HTTP_ACTIVE_KEY]
+        return super if active && active.include?(object_id)
+
+        host = cronitor_extract_host(req)
+        return super if cronitor_ignored_host?(host)
+
+        active ||= (Thread.current[HTTP_ACTIVE_KEY] = [])
+        active << object_id
+        begin
+          res = super
+        ensure
+          active.pop
+        end
+
+        cronitor_record_http_breadcrumb(req, res)
+        res
+      end
+
+      private
+
+      def cronitor_extract_host(req)
+        uri = req.respond_to?(:uri) ? req.uri : nil
+        (uri && uri.host) || address
+      rescue StandardError
+        address
+      end
+
+      def cronitor_ignored_host?(host)
+        return false if host.nil?
+
+        normalized = host.to_s.downcase.sub(/\A\[/, '').sub(/\]\z/, '')
+        return true if CRONITOR_DOMAINS.any? { |d| normalized == d || normalized.end_with?(".#{d}") }
+
+        ingest_host = cronitor_ingest_host
+        !ingest_host.nil? && normalized == ingest_host
+      rescue StandardError
+        false
+      end
+
+      def cronitor_ingest_host
+        base = Cronitor::Ingest.base_url
+        return nil if base.nil?
+
+        parsed = URI.parse(base)
+        host = parsed.host
+        host ? host.downcase.sub(/\A\[/, '').sub(/\]\z/, '') : nil
+      rescue StandardError
+        nil
+      end
+
+      def cronitor_record_http_breadcrumb(req, res)
+        data = {
+          'method' => req.method.to_s,
+          'url' => cronitor_sanitized_url(req)
+        }
+        data['status_code'] = res.code.to_i if res.respond_to?(:code) && !res.code.nil?
+
+        Cronitor::Scope.current.add_breadcrumb(
+          nil,
+          type: 'http',
+          category: 'net.http',
+          data: data
+        )
+      rescue StandardError
+        nil
+      end
+
+      def cronitor_sanitized_url(req)
+        uri = req.respond_to?(:uri) ? req.uri : nil
+        if uri && uri.host
+          scheme = uri.scheme || (use_ssl? ? 'https' : 'http')
+          host = uri.host
+          req_port = uri.port
+          path = uri.path.to_s
+        else
+          scheme = use_ssl? ? 'https' : 'http'
+          host = address.to_s
+          req_port = port
+          raw_path = req.respond_to?(:path) ? req.path.to_s : ''
+          path = raw_path.split('?', 2).first.to_s.split('#', 2).first.to_s
+        end
+
+        host_part = host.include?(':') && !host.start_with?('[') ? "[#{host}]" : host
+        default_port = scheme == 'https' ? 443 : 80
+        port_part = req_port && req_port != default_port ? ":#{req_port}" : ''
+        "#{scheme}://#{host_part}#{port_part}#{path}"
+      end
+    end
+
+    def self.install!
+      ::Logger.prepend(LoggerPatch) unless ::Logger.ancestors.include?(LoggerPatch)
+      ::Net::HTTP.prepend(NetHttpPatch) unless ::Net::HTTP.ancestors.include?(NetHttpPatch)
+    end
+  end
+end
+
+Cronitor::Breadcrumbs.install!

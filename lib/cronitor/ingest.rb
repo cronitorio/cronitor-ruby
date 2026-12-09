@@ -147,6 +147,8 @@ module Cronitor
       end
 
       def flush(timeout: 2.0)
+        return true if @transport.nil?
+
         get_transport.flush(timeout: timeout)
       rescue StandardError => e
         Cronitor.logger&.warn("Cronitor flush failed: #{e}")
@@ -231,6 +233,19 @@ module Cronitor
         frame_lists
       end
 
+      def drop_local_vars(event)
+        dropped = false
+        own_frames(event).each do |frames|
+          frames.each do |frame|
+            next unless frame.is_a?(Hash) && frame.key?('vars')
+
+            frame.delete('vars')
+            dropped = true
+          end
+        end
+        dropped
+      end
+
       def drop_source_context(event)
         dropped = false
         own_frames(event).each do |frames|
@@ -270,6 +285,7 @@ module Cronitor
 
       def event_trims
         [
+          ['local variables dropped', method(:drop_local_vars)],
           ['source context dropped', method(:drop_source_context)],
           ['extra dropped', method(:drop_extra)],
           ["frames cut to the last #{TRIMMED_FRAMES} per exception", method(:keep_last_frames)]

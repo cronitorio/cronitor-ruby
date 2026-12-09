@@ -190,7 +190,8 @@ module Cronitor
       ping(state: 'ok')
     end
 
-    def capture_exception(exception = nil, series: nil, level: 'error', tags: nil, extra: nil, fingerprint: nil)
+    def capture_exception(exception = nil, series: nil, level: 'error', tags: nil, extra: nil,
+                          fingerprint: nil, user: nil, contexts: nil)
       Capture._capture_exception(
         exception,
         monitor: key,
@@ -199,6 +200,8 @@ module Cronitor
         tags: tags,
         extra: extra,
         fingerprint: fingerprint,
+        user: user,
+        contexts: contexts,
         env: env
       )
     rescue StandardError => e
@@ -206,7 +209,8 @@ module Cronitor
       nil
     end
 
-    def capture_message(message, level: 'info', series: nil, tags: nil, extra: nil, fingerprint: nil)
+    def capture_message(message, level: 'info', series: nil, tags: nil, extra: nil,
+                        fingerprint: nil, user: nil, contexts: nil)
       Capture._capture_message(
         message,
         level: level,
@@ -215,6 +219,8 @@ module Cronitor
         tags: tags,
         extra: extra,
         fingerprint: fingerprint,
+        user: user,
+        contexts: contexts,
         env: env
       )
     rescue StandardError => e

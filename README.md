@@ -77,7 +77,13 @@ Cronitor.ingest_key = '<ingest_key>'                  # or CRONITOR_INGEST_KEY
 # Cronitor.ingest_url = 'https://eu.cronitor.link'    # optional, or CRONITOR_INGEST_URL
 Cronitor.environment = 'production'                   # optional, or CRONITOR_ENVIRONMENT
 Cronitor.release = '5.4.0'                            # optional, or CRONITOR_RELEASE
+# Cronitor.project_root = Dir.pwd                     # optional; marks in-app frames and relative paths
+# Cronitor.include_local_variables = true             # optional; set false to disable local variable capture
+# Cronitor.breadcrumbs_logger = [:logger, :http]      # optional; set [] to disable automatic breadcrumbs
+# Cronitor.max_breadcrumbs = 100                      # optional; max breadcrumbs kept per scope
 ```
+
+If `Cronitor.environment` is not set, error events fall back to `ENV['RAILS_ENV']` then `ENV['RACK_ENV']`. If `Cronitor.release` is not set, error events fall back to `HEROKU_BUILD_COMMIT`, `HEROKU_SLUG_COMMIT`, `KAMAL_VERSION`, a Capistrano `REVISION` file in `Cronitor.project_root`, or `.git/HEAD` in `Cronitor.project_root`. These fallbacks apply to error events only and do not modify `Cronitor.environment` or `Cronitor.release` for telemetry pings.
 
 ### Capturing exceptions and messages
 
@@ -91,6 +97,8 @@ rescue StandardError => e
     level: 'error',
     tags: { region: 'us-east-1' },
     extra: { batch: 42 },
+    user: { id: 'usr_123', email: 'ops@example.com' },
+    contexts: { import: { source: 'csv' } },
     fingerprint: ['import-orders', 'timeout']
   )
 end
@@ -100,6 +108,8 @@ Cronitor.capture_message(
   level: 'warning',
   tags: { host: 'worker-1' },
   extra: { mount: '/var' },
+  user: { id: 'usr_123' },
+  contexts: { disk: { device: '/dev/nvme0n1' } },
   fingerprint: 'disk-space-warning'
 )
 
@@ -109,7 +119,50 @@ monitor.capture_exception # inside a rescue block, defaults to the current excep
 monitor.capture_message('Import finished with warnings', level: 'warning')
 ```
 
-`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a String or an Array of strings for custom grouping; it is cut to 32 parts of 1024 characters each. Release, environment, and hostname are cut to 255 characters.
+`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, OS and Ruby runtime contexts, hostname, release, and environment. `Cronitor.project_root` (default `Dir.pwd`) determines which stack frames are marked `in_app` and reported relative to your project root. `fingerprint` accepts a String or an Array of strings for custom grouping; it is cut to 32 parts of 1024 characters each. Release, environment, and hostname are cut to 255 characters.
+
+### Scope and breadcrumbs
+
+Attach user details, tags, contexts, extra data, and breadcrumbs globally or inside an isolated `with_scope` block (propagated across fibers and threads spawned inside the block on Ruby 3.2+, and thread-local on older Rubies):
+
+```ruby
+Cronitor.set_tag(:service, 'billing')
+Cronitor.set_tags(region: 'us-east-1')
+Cronitor.set_context(:deployment, { cluster: 'prod-1' })
+Cronitor.set_extra(:worker_pid, Process.pid)
+
+Cronitor.with_scope do |scope|
+  Cronitor.set_user(id: 'usr_42', email: 'jane@example.com')
+  Cronitor.set_tag(:request_id, 'req_abc')
+  Cronitor.add_breadcrumb('Charging order', category: 'billing', level: 'info', data: { order_id: 99 })
+  scope.transaction = 'OrdersController#charge'
+  Cronitor.capture_message('Order processed')
+end
+
+Cronitor.clear_breadcrumbs
+```
+
+Events merge global scope, then the active isolated scope, then per-call keyword arguments (per-call wins). `Cronitor.scope` returns the current scope object.
+
+Automatic breadcrumbs are enabled by default (`Cronitor.breadcrumbs_logger = [:logger, :http]`) whenever `Cronitor.ingest_key` is set, keeping up to `Cronitor.max_breadcrumbs` (100) entries per scope:
+- `:logger` records stdlib `Logger` entries at or above the logger's level (skipping `Cronitor.logger`).
+- `:http` records `Net::HTTP` requests with method, URL (without query strings or userinfo), and status code (skipping requests to Cronitor's own hosts).
+
+Set `Cronitor.breadcrumbs_logger = []` to disable automatic breadcrumbs.
+
+### Local variables
+
+Local variables from the raising frame are captured by default when `Cronitor.ingest_key` is configured and attached to the top frame of the stack trace (up to 50 variables per frame, values inspected and cut to 256 characters). Sensitive variable names (such as passwords, secrets, tokens, API keys, cookies, sessions, cards, CVV/CVC, SSNs, and PINs) and values containing Luhn-valid 13-19 digit card numbers are replaced with `"[Filtered]"`. Local variables are the first field dropped if an event exceeds the size limit.
+
+To disable local variable capture:
+
+```ruby
+Cronitor.include_local_variables = false
+```
+
+### Process exit and unhandled exceptions
+
+Uncaught exceptions that terminate the Ruby process (excluding `SystemExit`, `Interrupt`, and `SignalException`) are captured automatically at exit with level `fatal` and mechanism `at_exit`, unless already captured or `Cronitor.capture_exceptions` is `false`.
 
 Queued events are flushed automatically at process exit. Call `Cronitor.flush(timeout: 2.0)` to flush earlier, for example at the end of a short-lived worker or serverless handler.
 
@@ -130,7 +183,7 @@ When a block passed to `Cronitor.job` raises an exception, Cronitor sends a best
 
 An exception that was already sent, by `capture_exception` inside the block or by a nested `Cronitor.job`, is not sent a second time. Nested jobs send one event, bound to the innermost job.
 
-Auto-capture defaults to `true`. Turn it off globally or per call:
+Auto-capture defaults to `true`. Setting `Cronitor.capture_exceptions = false` disables all automatic capture (`Cronitor.job` and `at_exit`), or you can opt out per `Cronitor.job` call:
 
 ```ruby
 Cronitor.capture_exceptions = false
@@ -348,7 +401,11 @@ Cronitor.ingest_key = '<ingest_key>' # or ENV['CRONITOR_INGEST_KEY']
 # host for telemetry pings and error events, defaults to https://cronitor.link, or ENV['CRONITOR_INGEST_URL']
 Cronitor.ingest_url = 'https://eu.cronitor.link'
 Cronitor.release = '5.4.0' # or ENV['CRONITOR_RELEASE']
-Cronitor.capture_exceptions = true # default true; controls Cronitor.job auto-capture
+Cronitor.capture_exceptions = true # default true; disables all automatic capture (Cronitor.job and at_exit) when false
+Cronitor.project_root = Dir.pwd # default Dir.pwd; used for in_app frames and relative filenames
+Cronitor.include_local_variables = true # default true; captures filtered local variables on raise
+Cronitor.breadcrumbs_logger = [:logger, :http] # default [:logger, :http]; set [] to disable
+Cronitor.max_breadcrumbs = 100 # default 100
 
 # seconds allowed for calls to the Cronitor REST API
 Cronitor.timeout = 20 # defaults to 10 can also be set with ENV['CRONITOR_TIMEOUT']

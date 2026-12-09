@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'logger'
+require 'net/http'
 require 'json'
 require 'httparty'
 require 'socket'
@@ -10,6 +11,9 @@ require 'yaml'
 require 'cronitor/config'
 require 'cronitor/error'
 require 'cronitor/version'
+require 'cronitor/scope'
+require 'cronitor/local_variables'
+require 'cronitor/breadcrumbs'
 require 'cronitor/ingest'
 require 'cronitor/capture'
 require 'cronitor/monitor'
@@ -65,8 +69,82 @@ module Cronitor
     puts("Configuration saved to #{config_path}")
   end
 
+  def self.scope
+    Scope.current
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not access the current scope: #{e}")
+    nil
+  end
+
+  def self.with_scope(&block)
+    Scope.with_scope(&block)
+  end
+
+  def self.set_user(user)
+    Scope.current.set_user(user)
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not set user on scope: #{e}")
+    nil
+  end
+
+  def self.set_tag(key, value)
+    Scope.current.set_tag(key, value)
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not set tag on scope: #{e}")
+    nil
+  end
+
+  def self.set_tags(tags)
+    Scope.current.set_tags(tags)
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not set tags on scope: #{e}")
+    nil
+  end
+
+  def self.set_context(name, context)
+    Scope.current.set_context(name, context)
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not set context on scope: #{e}")
+    nil
+  end
+
+  def self.set_extra(key, value)
+    Scope.current.set_extra(key, value)
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not set extra on scope: #{e}")
+    nil
+  end
+
+  def self.set_extras(extras)
+    Scope.current.set_extras(extras)
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not set extras on scope: #{e}")
+    nil
+  end
+
+  def self.add_breadcrumb(message = nil, category: nil, level: nil, type: nil, data: nil, timestamp: nil)
+    Scope.current.add_breadcrumb(
+      message,
+      category: category,
+      level: level,
+      type: type,
+      data: data,
+      timestamp: timestamp
+    )
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not add breadcrumb: #{e}")
+    nil
+  end
+
+  def self.clear_breadcrumbs
+    Scope.current.clear_breadcrumbs
+  rescue StandardError => e
+    Cronitor.logger&.warn("Cronitor could not clear breadcrumbs: #{e}")
+    nil
+  end
+
   def self.capture_exception(exception = nil, monitor: nil, series: nil, level: 'error',
-                             tags: nil, extra: nil, fingerprint: nil)
+                             tags: nil, extra: nil, fingerprint: nil, user: nil, contexts: nil)
     Capture.capture_exception(
       exception,
       monitor: monitor,
@@ -74,12 +152,14 @@ module Cronitor
       level: level,
       tags: tags,
       extra: extra,
-      fingerprint: fingerprint
+      fingerprint: fingerprint,
+      user: user,
+      contexts: contexts
     )
   end
 
   def self.capture_message(message, level: 'info', monitor: nil, series: nil,
-                           tags: nil, extra: nil, fingerprint: nil)
+                           tags: nil, extra: nil, fingerprint: nil, user: nil, contexts: nil)
     Capture.capture_message(
       message,
       level: level,
@@ -87,7 +167,9 @@ module Cronitor
       series: series,
       tags: tags,
       extra: extra,
-      fingerprint: fingerprint
+      fingerprint: fingerprint,
+      user: user,
+      contexts: contexts
     )
   end
 
@@ -134,5 +216,9 @@ module Cronitor
     end
   end
 end
+
+# Register exit flush first so the uncaught-exception hook runs before it (at_exit is LIFO).
+Cronitor::Ingest.register_atexit
+Cronitor::Capture.register_atexit
 
 Cronitor.read_config(Cronitor.config) unless Cronitor.config.nil?

@@ -11,6 +11,8 @@ module Cronitor
   DEFAULT_INGEST_URL = 'https://cronitor.link'
   DEFAULT_TIMEOUT = 10
   DEFAULT_INGEST_TIMEOUT = 5
+  DEFAULT_MAX_BREADCRUMBS = 100
+  DEFAULT_BREADCRUMBS_LOGGER = %i[logger http].freeze
   REMOVED_ENV_VARS = {
     'CRONITOR_TELEMETRY_DOMAIN' =>
       'Set Cronitor.ingest_url or CRONITOR_INGEST_URL to the host for pings and error events ' \
@@ -21,8 +23,9 @@ module Cronitor
 
   class << self
     attr_accessor :api_key, :api_version, :environment, :logger, :config,
-                  :auto_discover_sidekiq, :ingest_key, :ingest_url, :release, :capture_exceptions
-    attr_writer :timeout, :ingest_timeout
+                  :auto_discover_sidekiq, :ingest_url, :release, :capture_exceptions
+    attr_reader :ingest_key, :include_local_variables, :project_root, :breadcrumbs_logger
+    attr_writer :timeout, :ingest_timeout, :max_breadcrumbs
 
     def configure(&block)
       block.call(self)
@@ -36,6 +39,50 @@ module Cronitor
     # Seconds allowed for a telemetry ping or an error envelope.
     def ingest_timeout
       positive_seconds(@ingest_timeout, DEFAULT_INGEST_TIMEOUT)
+    end
+
+    def ingest_key=(value)
+      @ingest_key = value
+      @ingest_key_configured = !value.nil? && !value.to_s.strip.empty?
+      LocalVariables.sync! if defined?(Cronitor::LocalVariables)
+    end
+
+    def ingest_key_configured?
+      @ingest_key_configured == true
+    end
+
+    def include_local_variables=(value)
+      @include_local_variables = !!value
+      LocalVariables.sync! if defined?(Cronitor::LocalVariables)
+    end
+
+    def project_root=(value)
+      @project_root = if value.nil?
+                        nil
+                      else
+                        str = value.to_s
+                        str == File::SEPARATOR ? str : str.sub(%r{#{Regexp.escape(File::SEPARATOR)}+\z}, '')
+                      end
+      Capture.reset_release_cache! if defined?(Cronitor::Capture)
+    end
+
+    def breadcrumbs_logger=(value)
+      @breadcrumbs_logger = if value.nil?
+                              []
+                            else
+                              Array(value).map(&:to_sym)
+                            end
+    rescue StandardError
+      @breadcrumbs_logger = []
+    end
+
+    def max_breadcrumbs
+      return DEFAULT_MAX_BREADCRUMBS if @max_breadcrumbs.nil?
+
+      val = Integer(@max_breadcrumbs)
+      val >= 0 ? val : 0
+    rescue StandardError
+      DEFAULT_MAX_BREADCRUMBS
     end
 
     private
@@ -59,6 +106,10 @@ module Cronitor
   self.ingest_url = ENV.fetch('CRONITOR_INGEST_URL', DEFAULT_INGEST_URL)
   self.release = ENV.fetch('CRONITOR_RELEASE', nil)
   self.capture_exceptions = true
+  self.project_root = Dir.pwd
+  self.breadcrumbs_logger = DEFAULT_BREADCRUMBS_LOGGER.dup
+  self.max_breadcrumbs = DEFAULT_MAX_BREADCRUMBS
+  self.include_local_variables = true
   self.logger = Logger.new($stdout)
   logger.level = Logger::INFO
 
