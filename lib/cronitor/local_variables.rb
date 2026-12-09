@@ -245,8 +245,6 @@ module Cronitor
       end
 
 
-      private
-
       def with_mutex(mutex)
         entered = false
         mutex.synchronize do
@@ -577,6 +575,7 @@ module Cronitor
           '<unrepresentable>'
         end
       end
+
 
       def scrub_secrets(text)
         return text unless text.is_a?(String) && !text.empty?
