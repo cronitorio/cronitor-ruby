@@ -24,7 +24,8 @@ module Cronitor
         return super unless Cronitor.ingest_key_configured?
         return super if equal?(Cronitor.logger)
         return super unless Cronitor.breadcrumbs_logger.include?(:logger)
-        return super if Thread.current[LOGGER_GUARD_KEY]
+        return super if Thread.current[LOGGER_GUARD_KEY] || Thread.current[Cronitor::INTERNAL_LOG_GUARD_KEY]
+        return super if @logdev.nil?
 
         sev = severity || ::Logger::UNKNOWN
         current_level = safe_logger_level

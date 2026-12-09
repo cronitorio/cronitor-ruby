@@ -4,6 +4,8 @@ module Cronitor
   class Scope
     USE_FIBER_STORAGE = Fiber.respond_to?(:[]) && Fiber.respond_to?(:[]=)
     ISOLATED_SCOPE_KEY = :__cronitor_isolated_scope
+    MAX_BREADCRUMB_MESSAGE_BYTES = 8 * 1024
+    MAX_BREADCRUMB_DATA_VALUE_BYTES = 2 * 1024
 
     BREADCRUMB_LEVELS = {
       'fatal' => 'fatal',
@@ -23,9 +25,12 @@ module Cronitor
 
       def push(crumb)
         max = Cronitor.max_breadcrumbs
-        return nil if max <= 0
+        if max <= 0
+          with_lock { @items.clear }
+          return nil
+        end
 
-        @mutex.synchronize do
+        with_lock do
           @items << crumb
           @items.shift(@items.length - max) if @items.length > max
         end
@@ -34,30 +39,62 @@ module Cronitor
       alias << push
 
       def clear
-        @mutex.synchronize { @items.clear }
+        with_lock { @items.clear }
       end
 
       def to_a
-        @mutex.synchronize { @items.map(&:dup) }
+        max = Cronitor.max_breadcrumbs
+        return [] if max <= 0
+
+        with_lock do
+          slice = @items.length > max ? @items.last(max) : @items
+          slice.map(&:dup)
+        end
       end
 
       def empty?
-        @mutex.synchronize { @items.empty? }
+        max = Cronitor.max_breadcrumbs
+        return true if max <= 0
+
+        with_lock { @items.empty? }
       end
 
       def length
-        @mutex.synchronize { @items.length }
+        max = Cronitor.max_breadcrumbs
+        return 0 if max <= 0
+
+        with_lock do
+          len = @items.length
+          len > max ? max : len
+        end
       end
       alias size length
 
       def last
-        @mutex.synchronize { @items.last }
+        max = Cronitor.max_breadcrumbs
+        return nil if max <= 0
+
+        with_lock { @items.last }
       end
 
       def initialize_copy(original)
         super
         @mutex = Mutex.new
         @items = original.to_a
+      end
+
+      private
+
+      def with_lock
+        entered = false
+        @mutex.synchronize do
+          entered = true
+          yield
+        end
+      rescue ThreadError
+        raise if entered
+
+        yield
       end
     end
 
@@ -67,18 +104,24 @@ module Cronitor
       end
 
       def isolated
-        if USE_FIBER_STORAGE
-          Fiber[ISOLATED_SCOPE_KEY]
-        else
-          Thread.current[ISOLATED_SCOPE_KEY]
-        end
+        raw = if USE_FIBER_STORAGE
+                Fiber[ISOLATED_SCOPE_KEY]
+              else
+                Thread.current.thread_variable_get(ISOLATED_SCOPE_KEY)
+              end
+        return nil if raw.nil?
+
+        live = raw
+        live = live.parent while live && live.closed?
+        self.isolated = live unless live.equal?(raw)
+        live
       end
 
       def isolated=(scope)
         if USE_FIBER_STORAGE
           Fiber[ISOLATED_SCOPE_KEY] = scope
         else
-          Thread.current[ISOLATED_SCOPE_KEY] = scope
+          Thread.current.thread_variable_set(ISOLATED_SCOPE_KEY, scope)
         end
       end
 
@@ -90,12 +133,23 @@ module Cronitor
         return nil unless block_given?
 
         previous = isolated
-        child = (previous || global).dup
-        child.reset_override_markers! if previous.nil?
+        child = begin
+          scope = (previous || global).dup
+          scope.reset_override_markers! if previous.nil?
+          scope.parent = previous
+          scope
+        rescue StandardError => e
+          Cronitor.log_internal(:warn, "Cronitor could not create an isolated scope: #{e}")
+          nil
+        end
+
+        return yield(previous || global) if child.nil?
+
         self.isolated = child
         begin
           yield child
         ensure
+          child.close!
           self.isolated = previous
         end
       end
@@ -111,39 +165,50 @@ module Cronitor
     end
 
     attr_reader :breadcrumbs
+    attr_accessor :parent
 
     def initialize
       @mutex = Mutex.new
       @breadcrumbs = BreadcrumbBuffer.new
+      @closed = false
+      @parent = nil
       reset_fields
     end
 
+    def close!
+      @closed = true
+    end
+
+    def closed?
+      @closed == true
+    end
+
     def user
-      @mutex.synchronize { @user.dup }
+      with_lock { @user.dup }
     end
 
     def tags
-      @mutex.synchronize { @tags.dup }
+      with_lock { @tags.dup }
     end
 
     def contexts
-      @mutex.synchronize { @contexts.transform_values { |v| v.is_a?(Hash) ? v.dup : v } }
+      with_lock { @contexts.transform_values { |v| v.is_a?(Hash) ? v.dup : v } }
     end
 
     def extra
-      @mutex.synchronize { @extra.dup }
+      with_lock { @extra.dup }
     end
 
     def transaction
-      @mutex.synchronize { @transaction }
+      with_lock { @transaction }
     end
 
     def request
-      @mutex.synchronize { @request ? deep_dup(@request) : nil }
+      with_lock { @request ? deep_dup(@request) : nil }
     end
 
     def set_user(user)
-      @mutex.synchronize do
+      with_lock do
         if user.nil?
           @user = {}
           @user_set = true
@@ -158,13 +223,13 @@ module Cronitor
     def set_tag(key, value)
       return nil if key.nil?
 
-      @mutex.synchronize { @tags[key.to_s] = value }
+      with_lock { @tags[key.to_s] = value }
     end
 
     def set_tags(hash)
       return nil unless hash.is_a?(Hash)
 
-      @mutex.synchronize do
+      with_lock do
         hash.each do |key, value|
           next if key.nil?
 
@@ -177,7 +242,7 @@ module Cronitor
       return nil if name.nil?
 
       key = name.to_s
-      @mutex.synchronize do
+      with_lock do
         if context.nil?
           @contexts.delete(key)
           @unset_contexts[key] = true
@@ -191,13 +256,13 @@ module Cronitor
     def set_extra(key, value)
       return nil if key.nil?
 
-      @mutex.synchronize { @extra[key.to_s] = value }
+      with_lock { @extra[key.to_s] = value }
     end
 
     def set_extras(hash)
       return nil unless hash.is_a?(Hash)
 
-      @mutex.synchronize do
+      with_lock do
         hash.each do |key, value|
           next if key.nil?
 
@@ -207,14 +272,14 @@ module Cronitor
     end
 
     def transaction=(name)
-      @mutex.synchronize do
+      with_lock do
         @transaction = name.nil? ? nil : name.to_s
         @transaction_set = true
       end
     end
 
     def request=(req)
-      @mutex.synchronize do
+      with_lock do
         @request = req.is_a?(Hash) ? deep_dup(req) : nil
         @request_set = true
       end
@@ -226,12 +291,12 @@ module Cronitor
       crumb = { 'timestamp' => normalize_timestamp(timestamp) }
       crumb['type'] = type.to_s unless type.nil?
       crumb['category'] = category.to_s unless category.nil?
-      crumb['message'] = message.to_s unless message.nil?
+      crumb['message'] = truncate_bytes(message.to_s, MAX_BREADCRUMB_MESSAGE_BYTES) unless message.nil?
       unless level.nil?
         normalized_level = BREADCRUMB_LEVELS[level.to_s.downcase]
         crumb['level'] = normalized_level || level.to_s
       end
-      crumb['data'] = deep_dup(data) if data.is_a?(Hash)
+      crumb['data'] = sanitize_breadcrumb_data(data) if data.is_a?(Hash)
 
       @breadcrumbs.push(crumb)
     end
@@ -241,12 +306,12 @@ module Cronitor
     end
 
     def clear
-      @mutex.synchronize { reset_fields }
+      with_lock { reset_fields }
       @breadcrumbs.clear
     end
 
     def reset_override_markers!
-      @mutex.synchronize do
+      with_lock do
         @user_set = false
         @unset_contexts = {}
         @transaction_set = false
@@ -255,7 +320,7 @@ module Cronitor
     end
 
     def snapshot
-      @mutex.synchronize do
+      with_lock do
         {
           user: @user.dup,
           user_set: @user_set,
@@ -276,6 +341,8 @@ module Cronitor
       super
       snap = original.snapshot
       @mutex = Mutex.new
+      @closed = false
+      @parent = nil
       @user = snap[:user]
       @user_set = snap[:user_set]
       @tags = snap[:tags]
@@ -290,6 +357,18 @@ module Cronitor
     end
 
     private
+
+    def with_lock
+      entered = false
+      @mutex.synchronize do
+        entered = true
+        yield
+      end
+    rescue ThreadError
+      raise if entered
+
+      yield
+    end
 
     def reset_fields
       @user = {}
@@ -327,6 +406,60 @@ module Cronitor
       else
         value
       end
+    end
+
+    def sanitize_breadcrumb_data(hash)
+      result = {}
+      hash.each do |k, v|
+        next if k.nil?
+
+        result[k.to_s] = sanitize_breadcrumb_value(v, 0)
+      end
+      result
+    end
+
+    def sanitize_breadcrumb_value(value, depth)
+      case value
+      when Integer, Float, TrueClass, FalseClass, NilClass
+        value
+      when String
+        truncate_bytes(value, MAX_BREADCRUMB_DATA_VALUE_BYTES)
+      when Symbol
+        truncate_bytes(value.to_s, MAX_BREADCRUMB_DATA_VALUE_BYTES)
+      when Hash
+        return truncate_bytes(value.to_s, MAX_BREADCRUMB_DATA_VALUE_BYTES) if depth >= 10
+
+        result = {}
+        value.each do |k, v|
+          next if k.nil?
+
+          result[k.to_s] = sanitize_breadcrumb_value(v, depth + 1)
+        end
+        result
+      when Array
+        return truncate_bytes(value.to_s, MAX_BREADCRUMB_DATA_VALUE_BYTES) if depth >= 10
+
+        value.map { |item| sanitize_breadcrumb_value(item, depth + 1) }
+      else
+        truncate_bytes(value.to_s, MAX_BREADCRUMB_DATA_VALUE_BYTES)
+      end
+    rescue StandardError
+      '<unrepresentable>'
+    end
+
+    def truncate_bytes(str, max_bytes)
+      return str if str.bytesize <= max_bytes
+      return str[0, max_bytes] if str.ascii_only?
+      return str.byteslice(0, max_bytes) unless str.valid_encoding?
+
+      len = max_bytes
+      while len > 0
+        slice = str.byteslice(0, len)
+        return slice if slice.valid_encoding?
+
+        len -= 1
+      end
+      ''
     end
 
     def normalize_timestamp(value)

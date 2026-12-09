@@ -88,6 +88,40 @@ RSpec.describe 'Cronitor core error capture' do
       expect(event['user']).to eq('id' => 'usr_thread')
       expect(event['tags']).to include('job_id' => 'job_99')
     end
+
+    it 'stops carrying an isolated scope on a spawned thread after with_scope exits' do
+      skip 'Fiber storage requires Ruby >= 3.2' unless Cronitor::Scope::USE_FIBER_STORAGE
+
+      jobs = Queue.new
+      done = Queue.new
+      worker = nil
+
+      Cronitor.with_scope do
+        Cronitor.set_user(id: 'usr_a')
+        Cronitor.set_tag(:request_id, 'req_a')
+        worker = Thread.new do
+          while (task = jobs.pop)
+            task.call
+          end
+        end
+      end
+
+      isolated_after = :unset
+      jobs << lambda do
+        isolated_after = Cronitor::Scope.isolated
+        Cronitor.capture_message('after with_scope')
+        done << true
+      end
+      done.pop
+      jobs << nil
+      worker.join
+
+      expect(isolated_after).to be_nil
+      expect(captured_events.length).to eq(1)
+      event = captured_events.first
+      expect(event).not_to have_key('user')
+      expect(event['tags']).not_to have_key('request_id')
+    end
   end
 
   describe 'frame shaping' do
@@ -189,6 +223,76 @@ RSpec.describe 'Cronitor core error capture' do
       expect(captured_events.length).to eq(1)
       top_frame = captured_events.first['exception']['values'].last['stacktrace']['frames'].last
       expect(top_frame).not_to have_key('vars')
+    end
+
+    it 'leaves the host exception intact when inspect raises SystemStackError' do
+      bad_class = Class.new do
+        def inspect
+          raise SystemStackError, 'stack level too deep'
+        end
+      end
+
+      rescued = nil
+      begin
+        bad = bad_class.new
+        raise ArgumentError, 'host error'
+      rescue ArgumentError => e
+        rescued = e
+      end
+
+      expect(rescued).to be_a(ArgumentError)
+      Cronitor.capture_exception(rescued)
+
+      expect(captured_events.length).to eq(1)
+      vars = captured_events.first['exception']['values'].last['stacktrace']['frames'].last['vars']
+      expect(vars['bad']).to start_with('<unrepresentable')
+
+      second = nil
+      begin
+        raise KeyError, 'follow-up'
+      rescue KeyError => e
+        second = e
+      end
+      expect(second).to be_a(KeyError)
+    end
+  end
+
+  describe 'breadcrumb bounds and trimming' do
+    it 'bounds breadcrumbs and drops them to stay under MAX_EVENT_BYTES' do
+      Cronitor.add_breadcrumb('x' * 20_000)
+      Cronitor.capture_message('bounded single crumb')
+      single_msg = captured_events.last['breadcrumbs']['values'].first['message']
+      expect(single_msg.bytesize).to eq(8 * 1024)
+
+      Cronitor::Scope.reset!
+      Cronitor.max_breadcrumbs = 200
+      150.times { |i| Cronitor.add_breadcrumb("crumb #{i}: #{'a' * 8000}") }
+      Cronitor.capture_message('oversized crumbs')
+
+      bytes = Cronitor::Ingest.event_bytes(captured_events.last)
+      expect(bytes.bytesize).to be <= Cronitor::Ingest::MAX_EVENT_BYTES
+      parsed = JSON.parse(bytes)
+      expect(parsed).not_to have_key('breadcrumbs')
+      expect(parsed.dig('extra', '_trimmed')).to include('breadcrumbs dropped')
+    end
+  end
+
+  describe 'at_exit capture' do
+    it 'skips an exception re-raised from Cronitor.job with capture_exceptions: false' do
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
+
+      raised = nil
+      begin
+        Cronitor.job('opt-out-job', capture_exceptions: false) do
+          raise RuntimeError, 'opted out failure'
+        end
+      rescue RuntimeError => e
+        raised = e
+      end
+
+      expect(raised).to be_a(RuntimeError)
+      Cronitor::Capture.capture_atexit_exception(raised)
+      expect(captured_events).to be_empty
     end
   end
 end

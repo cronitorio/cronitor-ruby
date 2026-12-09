@@ -36,11 +36,13 @@ module Cronitor
 
     BACKTRACE_RE = /\A(.+?):(\d+)(?::in [`'](.+)')?\z/.freeze
     MODULE_FUNCTION_RE = /\A([A-Z]\w*(?:::[A-Z]\w*)*)#(.+)\z/.freeze
-    TEMPLATE_METHOD_RE = /\A(?:block (?:\(\d+ levels\) )?in )?(?:[A-Z]\w*(?:::[A-Z]\w*)*#)?_[a-z0-9_]+_{2,3}\d+_\d+\z/i.freeze
+    TEMPLATE_METHOD_RE =
+      /\A(?:(?:rescue|ensure|block(?: \(\d+ levels\))?) in )*(?:[A-Z]\w*(?:::[A-Z]\w*)*#)?_[a-z0-9_]+_{2,3}\d+_\d+\z/i.freeze
     APP_DIRS_PATTERN = '(bin|exe|app|config|lib|test|spec)'
 
     THREAD_JOB_KEY = :cronitor_current_job
     CAPTURED_IVAR = :@__cronitor_captured
+    OPTED_OUT_IVAR = :@__cronitor_opted_out
 
     JobContext = Struct.new(:monitor, :series, :env)
 
@@ -49,6 +51,9 @@ module Cronitor
     @release_cache_computed = false
     @release_cache_root = nil
     @release_cache_value = nil
+    @exception_state_mutex = Mutex.new
+    @captured_exceptions = ObjectSpace::WeakMap.new
+    @opted_out_exceptions = ObjectSpace::WeakMap.new
 
     class << self
       def current_job
@@ -67,13 +72,37 @@ module Cronitor
 
       # True when an event for this exception object has been queued.
       def captured?(exception)
-        exception.instance_variable_defined?(CAPTURED_IVAR)
+        return false if exception.nil?
+        return true if exception.instance_variable_defined?(CAPTURED_IVAR)
+
+        with_mutex(@exception_state_mutex) { !@captured_exceptions[exception].nil? }
       rescue StandardError
         false
       end
 
+      def opted_out?(exception)
+        return false if exception.nil?
+        return true if exception.instance_variable_defined?(OPTED_OUT_IVAR)
+
+        with_mutex(@exception_state_mutex) { !@opted_out_exceptions[exception].nil? }
+      rescue StandardError
+        false
+      end
+
+      def mark_opted_out(exception)
+        return nil if exception.nil?
+
+        if exception.frozen?
+          with_mutex(@exception_state_mutex) { @opted_out_exceptions[exception] = true }
+        else
+          exception.instance_variable_set(OPTED_OUT_IVAR, true)
+        end
+      rescue StandardError
+        nil
+      end
+
       def reset_release_cache!
-        @release_cache_mutex.synchronize do
+        with_mutex(@release_cache_mutex) do
           @release_cache_computed = false
           @release_cache_root = nil
           @release_cache_value = nil
@@ -94,12 +123,12 @@ module Cronitor
         return unless Cronitor.capture_exceptions
         return unless Cronitor.ingest_key_configured?
         return if exc.is_a?(SystemExit) || exc.is_a?(SignalException)
-        return if captured?(exc)
+        return if captured?(exc) || opted_out?(exc)
 
         _capture_exception(exc, level: 'fatal', mechanism: 'at_exit', handled: false)
         Ingest.flush(timeout: Ingest::ATEXIT_FLUSH_TIMEOUT)
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not capture an uncaught exit exception: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not capture an uncaught exit exception: #{e}")
         nil
       end
 
@@ -145,7 +174,7 @@ module Cronitor
         mark_captured(exc) if event_id
         event_id
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not capture an exception: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not capture an exception: #{e}")
         nil
       end
 
@@ -155,19 +184,36 @@ module Cronitor
         event['message'] = { 'formatted' => truncate(safe_str(message), MAX_MESSAGE_LENGTH) }
         submit_event(event)
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not capture a message: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not capture a message: #{e}")
         nil
       end
 
       private
 
+      def with_mutex(mutex)
+        entered = false
+        mutex.synchronize do
+          entered = true
+          yield
+        end
+      rescue ThreadError
+        raise if entered
+
+        yield
+      end
+
       def submit_event(event)
         Ingest.submit_event(event) ? event['event_id'] : nil
       end
 
-      # A frozen exception cannot be marked; Cronitor.job may then send it a second time.
       def mark_captured(exception)
-        exception.instance_variable_set(CAPTURED_IVAR, true)
+        return nil if exception.nil?
+
+        if exception.frozen?
+          with_mutex(@exception_state_mutex) { @captured_exceptions[exception] = true }
+        else
+          exception.instance_variable_set(CAPTURED_IVAR, true)
+        end
       rescue StandardError
         nil
       end
@@ -177,7 +223,7 @@ module Cronitor
         return nil if exc.nil?
 
         unless exc.is_a?(Exception)
-          Cronitor.logger&.warn("Cronitor capture_exception expects an Exception, got #{exc.class.name}")
+          Cronitor.log_internal(:warn, "Cronitor capture_exception expects an Exception, got #{exc.class.name}")
           return nil
         end
 
@@ -211,7 +257,7 @@ module Cronitor
 
       def cached_file_release
         root = Cronitor.project_root
-        @release_cache_mutex.synchronize do
+        with_mutex(@release_cache_mutex) do
           if @release_cache_computed && @release_cache_root == root
             return @release_cache_value
           end
@@ -395,19 +441,13 @@ module Cronitor
       end
 
       def merge_user(global_snap, iso_snap, call_user)
-        merged = if iso_snap
-                   iso_snap[:user_set] ? iso_snap[:user].dup : global_snap[:user].merge(iso_snap[:user])
-                 else
-                   global_snap[:user].dup
-                 end
-        if call_user.is_a?(Hash)
-          call_user.each do |k, v|
-            next if k.nil?
+        return stringify_hash_keys(call_user) if call_user.is_a?(Hash)
 
-            merged[k.to_s] = v
-          end
+        if iso_snap
+          iso_snap[:user_set] ? iso_snap[:user].dup : global_snap[:user].merge(iso_snap[:user])
+        else
+          global_snap[:user].dup
         end
-        merged
       end
 
       def merge_contexts(global_snap, iso_snap, call_contexts)
@@ -546,15 +586,15 @@ module Cronitor
         if match
           raw_path = match[1]
           lineno = match[2].to_i
-          label = match[3] || '<main>'
+          label = match[3]
         else
           raw_path = str
           lineno = nil
           label = '<unknown>'
         end
 
-        module_name, function = split_label(label)
-        abs_path = raw_path.start_with?('<', '(') ? raw_path : expand_path(raw_path)
+        module_name, function = label.nil? ? [nil, nil] : split_label(label)
+        abs_path = resolve_abs_path(raw_path)
         in_app = in_app?(raw_path, abs_path)
         filename = compute_filename(raw_path, abs_path, in_app)
         pre_context, context_line, post_context = source_context(abs_path, lineno)
@@ -584,10 +624,38 @@ module Cronitor
         end
       end
 
+      def resolve_abs_path(raw_path)
+        return raw_path if raw_path.start_with?('<', '(')
+        return expand_path(raw_path) if absolute_path?(raw_path)
+
+        root = Cronitor.project_root
+        if root && !root.empty?
+          candidate = expand_path_in(raw_path, root)
+          return candidate if candidate && File.file?(candidate)
+        end
+
+        candidate = expand_path_in(raw_path, nil)
+        return candidate if candidate && File.file?(candidate)
+
+        raw_path
+      rescue StandardError
+        raw_path
+      end
+
+      def absolute_path?(path)
+        path.start_with?(File::SEPARATOR) || /\A[A-Za-z]:[\/\\]/.match?(path)
+      end
+
       def expand_path(path)
         File.expand_path(path)
       rescue StandardError
         path
+      end
+
+      def expand_path_in(path, base_dir)
+        base_dir ? File.expand_path(path, base_dir) : File.expand_path(path)
+      rescue StandardError
+        nil
       end
 
       def source_context(abs_path, lineno)
@@ -619,7 +687,17 @@ module Cronitor
       end
 
       def gem_or_bundler_path?(path)
-        path.include?('/gems/') || path.include?('/bundler/')
+        target = path_for_gem_check(path)
+        target.start_with?('gems/', 'bundler/') || target.include?('/gems/') || target.include?('/bundler/')
+      end
+
+      def path_for_gem_check(path)
+        root = Cronitor.project_root
+        if root && !root.empty?
+          prefix = ensure_trailing_separator(root)
+          return path[prefix.length..-1] if path.start_with?(prefix)
+        end
+        path
       end
 
       def in_app_pattern

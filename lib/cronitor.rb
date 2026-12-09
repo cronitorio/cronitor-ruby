@@ -51,7 +51,7 @@ module Cronitor
     end
     puts("#{count} monitors #{rollback ? 'validated' : 'synced to Cronitor'}.")
   rescue ValidationError => e
-    Cronitor.logger&.error(e)
+    Cronitor.log_internal(:error, e)
   end
 
   def self.validate_config
@@ -72,7 +72,7 @@ module Cronitor
   def self.scope
     Scope.current
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not access the current scope: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not access the current scope: #{e}")
     nil
   end
 
@@ -83,42 +83,42 @@ module Cronitor
   def self.set_user(user)
     Scope.current.set_user(user)
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not set user on scope: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not set user on scope: #{e}")
     nil
   end
 
   def self.set_tag(key, value)
     Scope.current.set_tag(key, value)
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not set tag on scope: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not set tag on scope: #{e}")
     nil
   end
 
   def self.set_tags(tags)
     Scope.current.set_tags(tags)
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not set tags on scope: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not set tags on scope: #{e}")
     nil
   end
 
   def self.set_context(name, context)
     Scope.current.set_context(name, context)
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not set context on scope: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not set context on scope: #{e}")
     nil
   end
 
   def self.set_extra(key, value)
     Scope.current.set_extra(key, value)
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not set extra on scope: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not set extra on scope: #{e}")
     nil
   end
 
   def self.set_extras(extras)
     Scope.current.set_extras(extras)
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not set extras on scope: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not set extras on scope: #{e}")
     nil
   end
 
@@ -132,14 +132,14 @@ module Cronitor
       timestamp: timestamp
     )
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not add breadcrumb: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not add breadcrumb: #{e}")
     nil
   end
 
   def self.clear_breadcrumbs
     Scope.current.clear_breadcrumbs
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not clear breadcrumbs: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not clear breadcrumbs: #{e}")
     nil
   end
 
@@ -180,19 +180,23 @@ module Cronitor
   def self.safe_ping(monitor, params)
     monitor.ping(params)
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not send the #{params[:state]} ping for #{monitor.key}: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not send the #{params[:state]} ping for #{monitor.key}: #{e}")
     false
   end
 
   def self.capture_job_exception(exception, key, series, env, capture_exceptions)
     should_capture = capture_exceptions.nil? ? Cronitor.capture_exceptions : capture_exceptions
-    return unless should_capture && !Capture.captured?(exception)
+    unless should_capture
+      Capture.mark_opted_out(exception)
+      return nil
+    end
+    return if Capture.captured?(exception)
     return if Cronitor.ingest_key.to_s.strip.empty?
 
     Capture._capture_exception(exception, monitor: key, series: series, env: env,
                                           mechanism: 'cronitor.job', handled: false)
   rescue StandardError => e
-    Cronitor.logger&.warn("Cronitor could not capture the exception raised in #{key}: #{e}")
+    Cronitor.log_internal(:warn, "Cronitor could not capture the exception raised in #{key}: #{e}")
     nil
   end
 

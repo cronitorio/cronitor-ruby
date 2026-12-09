@@ -117,7 +117,7 @@ module Cronitor
         headers: Cronitor::Monitor::Headers::JSON
       )
       if resp.code != 204
-        Cronitor.logger&.error("Error deleting monitor: #{key}")
+        Cronitor.log_internal(:error, "Error deleting monitor: #{key}")
         return false
       end
       true
@@ -143,11 +143,11 @@ module Cronitor
     def ping(params = {})
       retry_count = params[:retry_count] || 0
       if api_key.nil?
-        Cronitor.logger&.error('No API key detected. Set Cronitor.api_key or initialize Monitor with an api_key:')
+        Cronitor.log_internal(:error, 'No API key detected. Set Cronitor.api_key or initialize Monitor with an api_key:')
         return false
       end
       if Ingest.base_url.nil?
-        Cronitor.logger&.error('Invalid Cronitor.ingest_url. Expected a URL such as https://cronitor.link.')
+        Cronitor.log_internal(:error, 'Invalid Cronitor.ingest_url. Expected a URL such as https://cronitor.link.')
         return false
       end
 
@@ -171,13 +171,13 @@ module Cronitor
         )
 
         if response.code != 200
-          Cronitor.logger&.error("Cronitor Telemetry Error: #{response.code}")
+          Cronitor.log_internal(:error, "Cronitor Telemetry Error: #{response.code}")
           return false
         end
         true
       rescue StandardError => e
         # rescue instances of StandardError i.e. Timeout::Error, SocketError, etc
-        Cronitor.logger&.error("Cronitor Telemetry Error: #{e}")
+        Cronitor.log_internal(:error, "Cronitor Telemetry Error: #{e}")
         return false if retry_count >= Monitor::PING_RETRY_THRESHOLD
 
         # apply a backoff before sending the next ping
@@ -205,7 +205,7 @@ module Cronitor
         env: env
       )
     rescue StandardError => e
-      Cronitor.logger&.warn("Cronitor could not capture an exception: #{e}")
+      Cronitor.log_internal(:warn, "Cronitor could not capture an exception: #{e}")
       nil
     end
 
@@ -224,7 +224,7 @@ module Cronitor
         env: env
       )
     rescue StandardError => e
-      Cronitor.logger&.warn("Cronitor could not capture a message: #{e}")
+      Cronitor.log_internal(:warn, "Cronitor could not capture a message: #{e}")
       nil
     end
 
@@ -265,7 +265,8 @@ module Cronitor
 
     def fetch
       unless api_key
-        Cronitor.logger&.error(
+        Cronitor.log_internal(
+          :error,
           'No API key detected. Set Cronitor.api_key or initialize Monitor with the api_key kwarg'
         )
         return

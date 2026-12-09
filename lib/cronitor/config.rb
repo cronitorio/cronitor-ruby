@@ -13,6 +13,7 @@ module Cronitor
   DEFAULT_INGEST_TIMEOUT = 5
   DEFAULT_MAX_BREADCRUMBS = 100
   DEFAULT_BREADCRUMBS_LOGGER = %i[logger http].freeze
+  INTERNAL_LOG_GUARD_KEY = :__cronitor_internal_logging
   REMOVED_ENV_VARS = {
     'CRONITOR_TELEMETRY_DOMAIN' =>
       'Set Cronitor.ingest_url or CRONITOR_INGEST_URL to the host for pings and error events ' \
@@ -85,6 +86,19 @@ module Cronitor
       DEFAULT_MAX_BREADCRUMBS
     end
 
+    def log_internal(level, message)
+      target = logger
+      return nil if target.nil?
+
+      previous = Thread.current[INTERNAL_LOG_GUARD_KEY]
+      Thread.current[INTERNAL_LOG_GUARD_KEY] = true
+      target.public_send(level, message)
+    rescue StandardError
+      nil
+    ensure
+      Thread.current[INTERNAL_LOG_GUARD_KEY] = previous
+    end
+
     private
 
     def positive_seconds(value, default)
@@ -116,6 +130,6 @@ module Cronitor
   REMOVED_ENV_VARS.each do |name, advice|
     next if ENV[name].to_s.strip.empty?
 
-    logger.warn("#{name} is no longer supported and is ignored. #{advice}")
+    log_internal(:warn, "#{name} is no longer supported and is ignored. #{advice}")
   end
 end

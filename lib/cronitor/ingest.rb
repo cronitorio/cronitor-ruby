@@ -116,7 +116,7 @@ module Cronitor
             break if payload.bytesize <= MAX_EVENT_BYTES
           end
         rescue StandardError => e
-          Cronitor.logger&.warn("Cronitor could not trim an oversized event: #{e}")
+          Cronitor.log_internal(:warn, "Cronitor could not trim an oversized event: #{e}")
         end
         payload
       end
@@ -151,7 +151,7 @@ module Cronitor
 
         get_transport.flush(timeout: timeout)
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor flush failed: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor flush failed: #{e}")
         false
       end
 
@@ -246,6 +246,13 @@ module Cronitor
         dropped
       end
 
+      def drop_breadcrumbs(event)
+        return false unless event.key?('breadcrumbs')
+
+        event.delete('breadcrumbs')
+        true
+      end
+
       def drop_source_context(event)
         dropped = false
         own_frames(event).each do |frames|
@@ -286,6 +293,7 @@ module Cronitor
       def event_trims
         [
           ['local variables dropped', method(:drop_local_vars)],
+          ['breadcrumbs dropped', method(:drop_breadcrumbs)],
           ['source context dropped', method(:drop_source_context)],
           ['extra dropped', method(:drop_extra)],
           ["frames cut to the last #{TRIMMED_FRAMES} per exception", method(:keep_last_frames)]
@@ -368,7 +376,8 @@ module Cronitor
         if Cronitor.ingest_key.nil? || Cronitor.ingest_key.to_s.strip.empty?
           unless @reported_missing_key
             @reported_missing_key = true
-            Cronitor.logger&.error(
+            Cronitor.log_internal(
+              :error,
               'No ingest_key detected. Set Cronitor.ingest_key to capture exceptions and messages.'
             )
           end
@@ -378,7 +387,7 @@ module Cronitor
         parsed = Ingest.credentials_from_key(Cronitor.ingest_key, Cronitor.ingest_url)
         if parsed.nil? && !@reported_invalid_key
           @reported_invalid_key = true
-          Cronitor.logger&.error('Invalid Cronitor.ingest_key or Cronitor.ingest_url.')
+          Cronitor.log_internal(:error, 'Invalid Cronitor.ingest_key or Cronitor.ingest_url.')
         end
         parsed
       end
@@ -390,11 +399,11 @@ module Cronitor
       rescue ThreadError
         @dropped += 1
         if @dropped == 1 || (@dropped % 1000).zero?
-          Cronitor.logger&.warn("Cronitor ingest queue is full, #{@dropped} item(s) dropped so far.")
+          Cronitor.log_internal(:warn, "Cronitor ingest queue is full, #{@dropped} item(s) dropped so far.")
         end
         false
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not queue an item: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not queue an item: #{e}")
         false
       end
 
@@ -439,7 +448,7 @@ module Cronitor
               item[1].signal
             end
           rescue StandardError => e
-            Cronitor.logger&.warn("Cronitor could not send an envelope: #{e}")
+            Cronitor.log_internal(:warn, "Cronitor could not send an envelope: #{e}")
           end
         end
       end
@@ -450,7 +459,8 @@ module Cronitor
           @dropped += count
           unless @reported_rate_limit
             @reported_rate_limit = true
-            Cronitor.logger&.warn(
+            Cronitor.log_internal(
+              :warn,
               format('Cronitor is rate limited for %.0f more seconds; dropping envelopes until then.', left)
             )
           end
@@ -472,13 +482,15 @@ module Cronitor
           delay = retry_after(response)
           @rate_limited_until = monotonic_now + delay
           @reported_rate_limit = false
-          Cronitor.logger&.warn(
+          Cronitor.log_internal(
+            :warn,
             format('Cronitor rate limited the envelope (HTTP 429); not sending for %.0f seconds.', delay)
           )
         elsif [401, 403].include?(status)
           unless @reported_rejected_key
             @reported_rejected_key = true
-            Cronitor.logger&.error(
+            Cronitor.log_internal(
+              :error,
               "Cronitor rejected the ingest key (HTTP #{status}), so events are not stored. Check Cronitor.ingest_key."
             )
           end
@@ -494,7 +506,7 @@ module Cronitor
         return if @reported_send_failure
 
         @reported_send_failure = true
-        Cronitor.logger&.warn("#{message} Further failures are not logged until an event is sent.")
+        Cronitor.log_internal(:warn, "#{message} Further failures are not logged until an event is sent.")
       end
 
       def retry_after(response)
