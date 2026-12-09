@@ -4,6 +4,7 @@ module Cronitor
   module LocalVariables
     TRACE_GUARD_KEY = :__cronitor_local_vars_guard
     MAX_VARS = 50
+    MAX_REFERENCE_DEPTH = 3
     MAX_VALUE_LENGTH = 256
     MAX_INSPECT_STRING_LENGTH = 4096
     FILTERED = '[Filtered]'
@@ -28,16 +29,17 @@ module Cronitor
       /(^|[\s{,(\[;<"'])(@?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?::(?![:\/])|=(?![=>]))\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#"']+)/.freeze
 
     class FallbackWeakKeyMap
-      def initialize(mutex)
-        @mutex = mutex
+      def initialize
         @tokens = ObjectSpace::WeakMap.new
         @entries = {}
+        @doomed = []
       end
 
       def [](key)
         token = @tokens[key]
         return nil if token.nil?
 
+        sweep_doomed
         entry = @entries[key.object_id]
         return nil unless entry && entry[0].equal?(token)
 
@@ -57,41 +59,36 @@ module Cronitor
           end
         end
 
+        sweep_doomed
         token = Object.new
         @tokens[key] = token
         @entries[oid] = [token, value]
-        ObjectSpace.define_finalizer(key, self.class.make_finalizer(@entries, @mutex, oid, token))
+        ObjectSpace.define_finalizer(key, self.class.make_finalizer(@doomed, oid, token))
         value
       end
 
-      def self.make_finalizer(entries, mutex, oid, token)
-        proc do
-          if mutex.owned?
-            entry = entries[oid]
-            entries.delete(oid) if entry && entry[0].equal?(token)
-          else
-            begin
-              mutex.synchronize do
-                entry = entries[oid]
-                entries.delete(oid) if entry && entry[0].equal?(token)
-              end
-            rescue ThreadError
-              entry = entries[oid]
-              entries.delete(oid) if entry && entry[0].equal?(token)
-            end
-          end
+      def self.make_finalizer(doomed, oid, token)
+        proc { doomed << [oid, token] }
+      end
+
+      def sweep_doomed
+        return if @doomed.empty?
+
+        @doomed.size.times do
+          item = @doomed.shift
+          break if item.nil?
+
+          entry = @entries[item[0]]
+          @entries.delete(item[0]) if entry && entry[0].equal?(item[1])
         end
       end
+
     end
 
     @mutex = Mutex.new
     @tracepoint = nil
     @locals_mutex = Mutex.new
-    @locals_map = if ObjectSpace.const_defined?(:WeakKeyMap)
-                    ObjectSpace::WeakKeyMap.new
-                  else
-                    FallbackWeakKeyMap.new(@locals_mutex)
-                  end
+    @locals_map = FallbackWeakKeyMap.new
 
     class << self
       def enabled?
@@ -243,7 +240,11 @@ module Cronitor
         Thread.current[TRACE_GUARD_KEY] = true
         exc = tp.raised_exception
         return if exc.nil? || exc.frozen?
-        return if with_mutex(@locals_mutex) { !@locals_map[exc].nil? }
+        recorded = with_mutex(@locals_mutex) do
+          @locals_map.sweep_doomed
+          !@locals_map[exc].nil?
+        end
+        return if recorded
 
         binding_obj = safe_binding(tp)
         return if binding_obj.nil?
@@ -282,6 +283,7 @@ module Cronitor
                         end
           end
         end
+        vars.each { |key, value| vars[key] = format_value(value) if references_exception?(value, 0) }
         vars
       rescue Exception # rubocop:disable Lint/RescueException
         {}
@@ -291,6 +293,23 @@ module Cronitor
         binding_obj.local_variable_get(name)
       rescue Exception # rubocop:disable Lint/RescueException
         UNREADABLE_SENTINEL
+      end
+
+      def references_exception?(value, depth)
+        return false if depth > MAX_REFERENCE_DEPTH
+
+        case value
+        when Exception
+          true
+        when Array
+          value.first(MAX_VARS).any? { |item| references_exception?(item, depth + 1) }
+        when Hash
+          value.first(MAX_VARS).any? { |k, v| references_exception?(k, depth + 1) || references_exception?(v, depth + 1) }
+        else
+          false
+        end
+      rescue Exception # rubocop:disable Lint/RescueException
+        true
       end
 
       def format_value(value)
