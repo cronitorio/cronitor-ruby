@@ -359,7 +359,6 @@ module Cronitor
       HASH_SIZE = Hash.instance_method(:size)
       STRUCT_TO_A = Struct.instance_method(:to_a)
       STRUCT_MEMBERS = Struct.instance_method(:members)
-      EXCEPTION_TO_S = Exception.instance_method(:to_s)
       RANGE_BEGIN = Range.instance_method(:begin)
       RANGE_END = Range.instance_method(:end)
       RANGE_EXCLUDE_END = Range.instance_method(:exclude_end?)
@@ -395,7 +394,7 @@ module Cronitor
           break if copy.size >= MAX_DETACH_ITEMS
 
           key = detach_value(k, depth + 1)
-          key = key.inspect if key.is_a?(Array) || key.is_a?(Hash)
+          key = format_detached(key) if key.is_a?(Array) || key.is_a?(Hash)
           unless key.instance_of?(String) || key.is_a?(Symbol) || key.is_a?(Numeric) || key.is_a?(DetachedValue)
             key = DetachedValue.new(placeholder_for(k))
           end
@@ -419,13 +418,7 @@ module Cronitor
       end
 
       def detach_exception(value)
-        return DetachedValue.new(placeholder_for(value)) unless builtin_method?(value, :to_s, Exception)
-
-        message = EXCEPTION_TO_S.bind(value).call
-        name = value.class.name || 'Exception'
-        return DetachedValue.new("#<#{name}>") unless message.instance_of?(String) && !message.empty?
-
-        DetachedValue.new("#<#{name}: #{detached_text(message)}>")
+        DetachedValue.new(placeholder_for(value))
       end
 
       def detach_object(value, depth)
