@@ -14,7 +14,11 @@ module Cronitor
   DEFAULT_MAX_BREADCRUMBS = 100
   DEFAULT_BREADCRUMBS_LOGGER = %i[logger http].freeze
   INTERNAL_LOG_GUARD_KEY = :__cronitor_internal_logging
-  DEFAULT_EXCLUDED_EXCEPTIONS = [
+  SIDEKIQ_EXCLUDED_EXCEPTIONS = [
+    'Sidekiq::JobRetry::Handled',
+    'Sidekiq::JobRetry::Skip'
+  ].freeze
+  RAILS_DEFAULT_EXCLUDED_EXCEPTIONS = [
     'AbstractController::ActionNotFound',
     'ActionController::BadRequest',
     'ActionController::InvalidAuthenticityToken',
@@ -31,6 +35,7 @@ module Cronitor
     'ActionDispatch::Http::Parameters::ParseError',
     'ActiveRecord::RecordNotFound'
   ].freeze
+  DEFAULT_EXCLUDED_EXCEPTIONS = SIDEKIQ_EXCLUDED_EXCEPTIONS.dup.freeze
   REMOVED_ENV_VARS = {
     'CRONITOR_TELEMETRY_DOMAIN' =>
       'Set Cronitor.ingest_url or CRONITOR_INGEST_URL to the host for pings and error events ' \
@@ -99,7 +104,17 @@ module Cronitor
     end
 
     def excluded_exceptions=(value)
+      @excluded_exceptions_explicit = true
       @excluded_exceptions = value.nil? ? [] : Array(value)
+    end
+
+    def enable_rails_default_exclusions!
+      return if @rails_default_exclusions_enabled || @excluded_exceptions_explicit
+
+      @rails_default_exclusions_enabled = true
+      RAILS_DEFAULT_EXCLUDED_EXCEPTIONS.each do |name|
+        @excluded_exceptions << name unless @excluded_exceptions.include?(name)
+      end
     end
 
     def excluded_exception?(exception, check_rails_status: false)
@@ -108,13 +123,16 @@ module Cronitor
       configured = excluded_exceptions
       return false if configured.nil? || configured.empty?
 
-      return true if exception_matches_list?(exception, configured)
+      chain = exception_cause_chain(exception)
+      return true if chain.any? { |exc| exception_matches_list?(exc, configured) }
 
       if check_rails_status && defined?(::ActionDispatch::ExceptionWrapper)
-        return false if exception_matches_list?(exception, DEFAULT_EXCLUDED_EXCEPTIONS)
+        return chain.any? do |exc|
+          next false if @rails_default_exclusions_enabled && exception_matches_list?(exc, RAILS_DEFAULT_EXCLUDED_EXCEPTIONS)
 
-        status = rails_status_code_for(exception)
-        return status.is_a?(Integer) && status >= 400 && status < 500
+          status = rails_status_code_for(exc)
+          status.is_a?(Integer) && status >= 400 && status < 500
+        end
       end
 
       false
@@ -166,6 +184,18 @@ module Cronitor
       Capture.reset_release_cache! if defined?(Cronitor::Capture)
     end
 
+    def exception_cause_chain(exception)
+      chain = []
+      seen = {}.compare_by_identity
+      current = exception
+      while current.is_a?(Exception) && !seen[current] && chain.length < 10
+        chain << current
+        seen[current] = true
+        current = current.respond_to?(:cause) ? current.cause : nil
+      end
+      chain
+    end
+
     def exception_matches_list?(exception, list)
       ancestor_names = nil
       list.any? do |entry|
@@ -212,7 +242,9 @@ module Cronitor
   self.max_breadcrumbs = DEFAULT_MAX_BREADCRUMBS
   self.include_local_variables = true
   self.send_default_pii = false
-  self.excluded_exceptions = DEFAULT_EXCLUDED_EXCEPTIONS.dup
+  @excluded_exceptions = DEFAULT_EXCLUDED_EXCEPTIONS.dup
+  @excluded_exceptions_explicit = false
+  @rails_default_exclusions_enabled = false
   self.rails_error_subscriber = true
   self.logger = Logger.new($stdout)
   logger.level = Logger::INFO

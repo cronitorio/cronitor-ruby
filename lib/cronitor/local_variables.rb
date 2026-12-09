@@ -234,6 +234,16 @@ module Cronitor
         (sum % 10).zero?
       end
 
+      def scrub_luhn_cards(text)
+        return text unless text.is_a?(String)
+        return text if text.count('0-9') < 13
+
+        text.gsub(DIGIT_RUN_RE) { |run| contains_luhn_card?(run) ? FILTERED : run }
+      rescue Exception # rubocop:disable Lint/RescueException
+        text
+      end
+
+
       private
 
       def with_mutex(mutex)

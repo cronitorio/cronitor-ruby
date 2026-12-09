@@ -2,23 +2,54 @@
 
 require 'cronitor'
 
+if defined?(::ActiveSupport) && !defined?(::ActiveSupport::Concern)
+  begin
+    require 'active_support/concern'
+  rescue LoadError
+    nil
+  end
+end
+
 module Cronitor
   module ActiveJob
     MAX_ARGUMENTS = 20
     MAX_ARGUMENT_LENGTH = 512
     SIDEKIQ_ADAPTER_NAME = 'ActiveJob::QueueAdapters::SidekiqAdapter'
+    ACTIVE_JOB_SCOPE_KEY = :__cronitor_active_job_scope
 
-    def self.included(base)
-      base.around_perform :cronitor_instrumentation if base.respond_to?(:around_perform)
-      base.extend(ClassMethods)
+    if defined?(::ActiveSupport::Concern)
+      extend ::ActiveSupport::Concern
+
+      included do
+        around_perform :cronitor_instrumentation if respond_to?(:around_perform)
+      end
+    else
+      def self.included(base)
+        if base.respond_to?(:around_perform)
+          base.around_perform :cronitor_instrumentation
+          base.extend(ClassMethods)
+        elsif !base.is_a?(Class)
+          base.singleton_class.prepend(Module.new do
+            def included(target)
+              super
+              Cronitor::ActiveJob.included(target)
+            end
+          end)
+        else
+          base.extend(ClassMethods)
+        end
+      end
     end
 
     def self.install!(base = nil)
       target = base || (defined?(::ActiveJob::Base) ? ::ActiveJob::Base : nil)
       return unless target
-      return if target.ancestors.include?(Instrumentation)
 
-      target.prepend(Instrumentation)
+      target.prepend(Instrumentation) unless target.ancestors.include?(Instrumentation)
+      if target.respond_to?(:prepend_around_perform) && !target.ancestors.include?(ContextRefresh)
+        target.include(ContextRefresh)
+        target.prepend_around_perform(:cronitor_refresh_active_job_context)
+      end
     rescue StandardError => e
       Cronitor.log_internal(:warn, "Cronitor could not install ActiveJob integration: #{e}")
     end
@@ -39,6 +70,22 @@ module Cronitor
       adapter.class.name == SIDEKIQ_ADAPTER_NAME
     rescue StandardError
       false
+    end
+
+    def self.capture_mechanism
+      if defined?(Cronitor::Sidekiq) && Cronitor::Sidekiq.active_in_current_thread?
+        'sidekiq'
+      else
+        'active_job'
+      end
+    end
+
+    def self.apply_job_scope(scope, job)
+      scope.set_context('active_job', build_context(job))
+      tags = build_tags(job)
+      scope.set_tags(tags) unless tags.empty?
+    rescue StandardError => e
+      Cronitor.log_internal(:warn, "Cronitor could not prepare ActiveJob scope: #{e}")
     end
 
     def self.build_context(job)
@@ -73,8 +120,9 @@ module Cronitor
     def self.format_arguments(args)
       return [] unless args.is_a?(Array)
 
+      param_filter = Filtering.rails_parameter_filter
       args.first(MAX_ARGUMENTS).map do |arg|
-        filtered = Filtering.filter_value(arg)
+        filtered = Filtering.filter_value(arg, use_rails_filter: true, param_filter: param_filter)
         inspected = Filtering.safe_inspect(filtered)
         inspected = Filtering::FILTERED if Filtering.sensitive_value?(inspected)
         Filtering.truncate(inspected, MAX_ARGUMENT_LENGTH)
@@ -108,29 +156,43 @@ module Cronitor
       end
     end
 
+    module ContextRefresh
+      private
+
+      def cronitor_refresh_active_job_context
+        Cronitor::ActiveJob.apply_job_scope(Scope.current, self) if Thread.current[ACTIVE_JOB_SCOPE_KEY]
+        yield
+      end
+    end
+
     module Instrumentation
       def perform_now
         return super unless Cronitor.ingest_key_configured?
         return super if Cronitor::ActiveJob.skip_capture_for_sidekiq?(self)
 
         Cronitor.with_scope do |scope|
+          previous = Thread.current[ACTIVE_JOB_SCOPE_KEY]
+          Thread.current[ACTIVE_JOB_SCOPE_KEY] = true
           begin
-            scope.clear_breadcrumbs
-            scope.transaction = self.class.name unless self.class.name.nil?
-            scope.set_context('active_job', Cronitor::ActiveJob.build_context(self))
-            tags = Cronitor::ActiveJob.build_tags(self)
-            scope.set_tags(tags) unless tags.empty?
-          rescue StandardError => e
-            Cronitor.log_internal(:warn, "Cronitor could not prepare ActiveJob scope: #{e}")
-          end
+            begin
+              scope.clear_breadcrumbs
+              scope.transaction = self.class.name unless self.class.name.nil?
+              Cronitor::ActiveJob.apply_job_scope(scope, self)
+            rescue StandardError => e
+              Cronitor.log_internal(:warn, "Cronitor could not prepare ActiveJob scope: #{e}")
+            end
 
-          begin
-            super
-          rescue Exception => e # rubocop:disable Lint/RescueException
-            raise if e.is_a?(SystemExit) || e.is_a?(SignalException)
+            begin
+              super
+            rescue Exception => e # rubocop:disable Lint/RescueException
+              raise if e.is_a?(SystemExit) || e.is_a?(SignalException)
 
-            Cronitor::ActiveJob.capture_job_error(e)
-            raise
+              Cronitor::ActiveJob.apply_job_scope(scope, self)
+              Cronitor::ActiveJob.capture_job_error(e)
+              raise
+            end
+          ensure
+            Thread.current[ACTIVE_JOB_SCOPE_KEY] = previous
           end
         end
       end
@@ -151,7 +213,7 @@ module Cronitor
 
     def cronitor_instrumentation(&block)
       if should_ping?
-        Cronitor.job(self.class.cronitor_job_key, &block)
+        Cronitor.job(self.class.cronitor_job_key, mechanism: Cronitor::ActiveJob.capture_mechanism, &block)
       else
         yield
       end

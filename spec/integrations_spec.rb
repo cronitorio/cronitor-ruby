@@ -183,6 +183,40 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(res_404.status).to eq(404)
       expect(captured_events.length).to eq(1)
     end
+
+    it 'fails closed on deep nesting beyond max depth for JSON, form, query string, and filter_and_truncate' do
+      deep = 22.times.reduce('password' => 'hunter2') { |acc, i| { "l#{i}" => acc } }
+      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise RuntimeError, 'deep boom' })
+
+      json_env = Rack::MockRequest.env_for(
+        '/deep',
+        method: 'POST',
+        'CONTENT_TYPE' => 'application/json',
+        input: JSON.generate(deep)
+      )
+      expect { app.call(json_env) }.to raise_error(RuntimeError, 'deep boom')
+      expect(JSON.generate(captured_events.last['request']['data'])).not_to include('hunter2')
+      expect(JSON.generate(captured_events.last['request']['data'])).to include('[Filtered]')
+
+      qs_env = Rack::MockRequest.env_for("/deep?a#{'[b]' * 22}[password]=hunter2")
+      expect { app.call(qs_env) }.to raise_error(RuntimeError, 'deep boom')
+      expect(captured_events.last['request']['query_string']).not_to include('hunter2')
+      expect(captured_events.last['request']['query_string']).to include('[Filtered]')
+
+      form_env = Rack::MockRequest.env_for(
+        '/deep',
+        method: 'POST',
+        'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
+        input: "u#{'[b]' * 22}[password]=hunter2"
+      )
+      expect { app.call(form_env) }.to raise_error(RuntimeError, 'deep boom')
+      expect(JSON.generate(captured_events.last['request']['data'])).not_to include('hunter2')
+      expect(JSON.generate(captured_events.last['request']['data'])).to include('[Filtered]')
+
+      truncated = Cronitor::Filtering.filter_and_truncate([deep])
+      expect(truncated.inspect).not_to include('hunter2')
+      expect(truncated.inspect).to include('[Filtered]')
+    end
   end
 
   describe 'Sidekiq integration' do
@@ -335,6 +369,78 @@ RSpec.describe 'Cronitor framework integrations' do
       Cronitor::Sidekiq.install!
       expect(chain.entries).to be_empty
     end
+
+    it 'exposes Cronitor::Sidekiq.auto_enable before Sidekiq is loaded' do
+      expect(defined?(::Sidekiq)).to be_nil
+      expect(Cronitor::Sidekiq.auto_enable).to be(true)
+
+      Cronitor::Sidekiq.auto_enable = false
+      expect(Cronitor::Sidekiq.auto_enable).to be(false)
+    end
+
+    it 'steps aside when legacy Sidekiq::Cronitor::ServerMiddleware is present in the live chain' do
+      Cronitor.api_key = 'api_key_123'
+      ping_calls = []
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
+
+      legacy_mod = Module.new
+      legacy_mw = Class.new
+      legacy_mod.const_set(:ServerMiddleware, legacy_mw)
+      fake_sidekiq = Module.new
+      fake_sidekiq.const_set(:Cronitor, legacy_mod)
+
+      entry_struct = Struct.new(:klass)
+      chain = double('Chain', entries: [entry_struct.new(Cronitor::Sidekiq::ServerMiddleware),
+                                        entry_struct.new(legacy_mw)])
+      fake_cfg = double('SidekiqConfig', server_middleware: chain)
+      fake_sidekiq.define_singleton_method(:default_configuration) { fake_cfg }
+      stub_const('Sidekiq', fake_sidekiq)
+
+      result = middleware.call(nil, job_payload, 'critical') { :yielded }
+      expect(result).to eq(:yielded)
+      expect(ping_calls).to be_empty
+      expect(captured_events).to be_empty
+    end
+
+    it 'steps aside for a subclass in the live chain and tolerates 3.10 ping overrides without series' do
+      Cronitor.api_key = 'api_key_123'
+      ping_calls = []
+
+      subclass = Class.new(Cronitor::Sidekiq::ServerMiddleware) do
+        define_method(:ping) do |job_payload:, state:, message: nil|
+          ping_calls << [job_payload['class'], state, message]
+        end
+        private :ping
+      end
+
+      entry_struct = Struct.new(:klass)
+      chain = double('Chain', entries: [entry_struct.new(Cronitor::Sidekiq::ServerMiddleware),
+                                        entry_struct.new(subclass)])
+      fake_cfg = double('SidekiqConfig', server_middleware: chain)
+      fake_sidekiq = Module.new
+      fake_sidekiq.define_singleton_method(:default_configuration) { fake_cfg }
+      stub_const('Sidekiq', fake_sidekiq)
+
+      expect(middleware.call(nil, job_payload, 'critical') { :from_parent }).to eq(:from_parent)
+      expect(ping_calls).to be_empty
+
+      sub_instance = subclass.new
+      expect(sub_instance.call(nil, job_payload, 'critical') { :from_subclass }).to eq(:from_subclass)
+      expect(ping_calls).to eq([['BillingWorker', 'run', nil], ['BillingWorker', 'complete', nil]])
+    end
+
+    it 'checks middleware_registered? without calling Sidekiq.configure_server or growing config_blocks' do
+      config_blocks = []
+      chain = double('Chain', exists?: false, entries: [])
+      fake_cfg = double('SidekiqConfig', server_middleware: chain)
+      fake_sidekiq = Module.new
+      fake_sidekiq.define_singleton_method(:configure_server) { |&blk| config_blocks << blk }
+      fake_sidekiq.define_singleton_method(:default_configuration) { fake_cfg }
+      stub_const('Sidekiq', fake_sidekiq)
+
+      50.times { expect(Cronitor::Sidekiq.middleware_registered?).to be(false) }
+      expect(config_blocks).to be_empty
+    end
   end
 
   describe 'ActiveJob integration and Cronitor::ActiveJob concern' do
@@ -412,6 +518,7 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(captured_events.length).to eq(1)
       event = captured_events.first
       expect(event['transaction']).to eq('InvoiceJob')
+      expect(event['exception']['values'].last['mechanism']).to eq('type' => 'active_job', 'handled' => false)
       expect(event['tags']).to include('cronitor.monitor' => 'invoice-job', 'job_id' => 'aj_1', 'queue' => 'default')
       expect(event['tags']['cronitor.series']).not_to be_nil
       expect(event['contexts']['active_job']['arguments'].last).to include('[Filtered]')
@@ -474,6 +581,35 @@ RSpec.describe 'Cronitor framework integrations' do
         'handled' => false
       )
     end
+
+    it 'still sends monitor pings when Cronitor::ActiveJob is included through another concern' do
+      Cronitor.api_key = 'api_key_123'
+      ping_calls = []
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) do |monitor, params|
+        ping_calls << [monitor.key, params[:state]]
+        true
+      end
+
+      wrapper_concern = Module.new do
+        include Cronitor::ActiveJob
+      end
+
+      via_concern_job = Class.new(base_job_class) do
+        def self.name
+          'ViaConcernJob'
+        end
+
+        include wrapper_concern
+        cronitor_key 'via-concern-key'
+
+        def perform
+          :ok
+        end
+      end
+
+      expect(via_concern_job.new.perform_now).to eq(:ok)
+      expect(ping_calls).to eq([%w[via-concern-key run], %w[via-concern-key complete]])
+    end
   end
 
   describe 'Rake integration' do
@@ -529,6 +665,57 @@ RSpec.describe 'Cronitor framework integrations' do
       Cronitor.rails_error_subscriber = false
       subscriber.report(StandardError.new('ignored'), handled: true, severity: :error, context: {})
       expect(captured_events.length).to eq(1)
+    end
+
+    it 'excludes Sidekiq control-flow exceptions by name' do
+      subscriber = Cronitor::Rails::ErrorSubscriber.new
+      handled_cls = Class.new(StandardError)
+      skip_cls = Class.new(StandardError)
+      stub_const('Sidekiq::JobRetry::Handled', handled_cls)
+      stub_const('Sidekiq::JobRetry::Skip', skip_cls)
+
+      subscriber.report(handled_cls.new('retry'), handled: false, severity: :error, context: {}, source: 'job.sidekiq')
+      subscriber.report(skip_cls.new('skip'), handled: false, severity: :error, context: {}, source: 'job.sidekiq')
+
+      expect(captured_events).to be_empty
+    end
+
+    it 'excludes 4xx exceptions wrapped in a cause chain when ActionDispatch::ExceptionWrapper is loaded' do
+      not_found_cls = Class.new(StandardError)
+      template_err_cls = Class.new(StandardError)
+      stub_const('ActiveRecord::RecordNotFound', not_found_cls)
+      stub_const('ActionView::Template::Error', template_err_cls)
+
+      # Without ActionDispatch::ExceptionWrapper, RecordNotFound is not excluded by default
+      expect(Cronitor.excluded_exception?(not_found_cls.new('missing'))).to be(false)
+
+      wrapper = Module.new do
+        def self.status_code_for_exception(name)
+          name == 'ActiveRecord::RecordNotFound' ? 404 : 500
+        end
+      end
+      stub_const('ActionDispatch::ExceptionWrapper', wrapper)
+
+      wrapped = nil
+      begin
+        begin
+          raise not_found_cls, 'missing user'
+        rescue StandardError
+          raise template_err_cls, 'template boom'
+        end
+      rescue StandardError => e
+        wrapped = e
+      end
+
+      expect(Cronitor.excluded_exception?(wrapped, check_rails_status: true)).to be(true)
+
+      subscriber = Cronitor::Rails::ErrorSubscriber.new
+      subscriber.report(wrapped, handled: false, severity: :error, context: {})
+      expect(captured_events).to be_empty
+
+      interceptor = Cronitor::Rails::RescuedExceptionInterceptor.new(->(_env) { raise wrapped })
+      expect { interceptor.call({}) }.to raise_error(template_err_cls)
+      expect(captured_events).to be_empty
     end
   end
 end

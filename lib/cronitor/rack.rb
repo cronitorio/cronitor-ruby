@@ -11,10 +11,26 @@ module Cronitor
     IP_HEADERS = %w[
       X-Forwarded-For
       X-Real-Ip
+      Real-Ip
       Client-Ip
+      X-Client-Ip
+      X-Cluster-Client-Ip
       True-Client-Ip
       Cf-Connecting-Ip
+      Fastly-Client-Ip
+      X-Original-Forwarded-For
+      X-Envoy-External-Address
+      X-Forwarded
       Forwarded
+      Forwarded-For
+      X-Originating-Ip
+      X-Remote-Ip
+      X-Remote-Addr
+    ].freeze
+    URL_HEADERS = %w[
+      Referer
+      Origin
+      Location
     ].freeze
     ALWAYS_FILTERED_HEADERS = %w[
       Cookie
@@ -22,6 +38,7 @@ module Cronitor
       Set-Cookie
       Proxy-Authorization
     ].freeze
+    SENSITIVE_COOKIE_NAME_RE = /(?:\A|[^a-z0-9])sid(?:\z|[^a-z0-9])|sessid/i.freeze
     LOWERCASE_RE = /[a-z]/.freeze
 
     class << self
@@ -178,6 +195,27 @@ module Cronitor
         return Filtering::FILTERED if Filtering.sensitive_key?(header_name)
 
         str = safe_header_value(value)
+        if url_like_header?(header_name, str)
+          str = Filtering.filter_url(str)
+        end
+        Filtering.sensitive_value?(str) ? Filtering::FILTERED : str
+      end
+
+      def url_like_header?(header_name, value)
+        return false if value.empty?
+        return true if Filtering::URL_SCHEME_RE.match?(value)
+
+        URL_HEADERS.include?(header_name) && (value.include?('?') || value.include?('://'))
+      end
+
+      def sensitive_cookie_name?(name)
+        Filtering.sensitive_key?(name) || SENSITIVE_COOKIE_NAME_RE.match?(name.to_s)
+      end
+
+      def filter_cookie_value(name, value)
+        return Filtering::FILTERED if sensitive_cookie_name?(name)
+
+        str = safe_header_value(value)
         Filtering.sensitive_value?(str) ? Filtering::FILTERED : str
       end
 
@@ -190,7 +228,12 @@ module Cronitor
       def extract_cookies(env)
         if env['rack.request.cookie_hash'].is_a?(Hash)
           result = {}
-          env['rack.request.cookie_hash'].each { |k, v| result[k.to_s] = v.to_s unless k.nil? }
+          env['rack.request.cookie_hash'].each do |k, v|
+            next if k.nil?
+
+            name = k.to_s
+            result[name] = filter_cookie_value(name, v)
+          end
           return result
         end
 
@@ -202,7 +245,8 @@ module Cronitor
           name, val = pair.split('=', 2)
           next if name.nil? || name.strip.empty?
 
-          cookies[name.strip] ||= val.to_s
+          clean_name = name.strip
+          cookies[clean_name] ||= filter_cookie_value(clean_name, val)
         end
         cookies
       rescue StandardError

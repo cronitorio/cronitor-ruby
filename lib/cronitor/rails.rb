@@ -275,10 +275,10 @@ module Cronitor
         return unless Cronitor.capture_exceptions && Cronitor.ingest_key_configured?
         return if error.nil? || Capture.captured?(error)
         return if source && source.to_s.end_with?('.active_support')
-        return if !handled && Cronitor.excluded_exception?(error, check_rails_status: true)
+        return if Cronitor.excluded_exception?(error, check_rails_status: !handled)
 
         level = severity.nil? || severity.to_s.empty? ? 'error' : severity.to_s
-        filtered_context = context.is_a?(Hash) ? Filtering.filter_hash(context) : {}
+        filtered_context = context.is_a?(Hash) ? Filtering.filter_context(context) : {}
         tags = source && !source.to_s.empty? ? { 'source' => source.to_s } : nil
 
         Capture._capture_exception(
@@ -290,7 +290,7 @@ module Cronitor
           handled: !!handled
         )
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not report Rails.error exception: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not report Rails.error exception: #{e}")
         nil
       end
     end
@@ -298,6 +298,10 @@ module Cronitor
 
   if defined?(::Rails::Railtie)
     class Railtie < ::Rails::Railtie
+      initializer 'cronitor.configure_excluded_exceptions', before: :load_config_initializers do
+        Cronitor.enable_rails_default_exclusions!
+      end
+
       initializer 'cronitor.configure_project_root' do
         if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
           Cronitor.default_project_root = ::Rails.root.to_s

@@ -5,9 +5,18 @@ require 'uri'
 module Cronitor
   module Filtering
     FILTERED = '[Filtered]'
-    MAX_DEPTH = 10
+    MAX_DEPTH = 20
     DEFAULT_MAX_STRING_LENGTH = 512
     DEFAULT_MAX_ITEMS = 20
+
+    URL_SCHEME_RE = %r{\A[a-z][a-z0-9+.\-]*://}i.freeze
+    URI_USERINFO_STRIP_RE = %r{([a-z][a-z0-9+.\-]*://)([^\s/@"'<>]+)@}i.freeze
+    STARTED_IP_RE = /(\bStarted\s+[A-Z]+\s+"[^"]*"\s+for\s+)(\[?[0-9a-fA-F:.]+\]?)(?=\s|\z)/.freeze
+    ACTIVE_JOB_ARGS_RE = /\s+with arguments:.*\z/m.freeze
+    PARAMETERS_PREFIX_RE = /\bParameters:\s*/.freeze
+    KV_KEY_PREFIX_RE =
+      /(?:(["'])([A-Za-z0-9_.\-]+)\1(\s*(?:=>|:)\s*))|(?:(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*))|(?:(^|[\s{,(\[;<])([A-Za-z_][A-Za-z0-9_]*)(\s*(?:=>|:(?![:\/])|=(?![=>]))\s*))/.freeze
+    VALUE_DELIM_RE = /[\s,})\]>&;#]/.freeze
 
     class << self
       def sensitive_key?(key)
@@ -47,14 +56,15 @@ module Cronitor
         nil
       end
 
-      def filter_hash(hash, use_rails_filter: true, depth: 0, seen: nil)
+      def filter_hash(hash, use_rails_filter: true, depth: 0, seen: nil, param_filter: nil)
         return {} unless hash.is_a?(Hash)
         return {} if depth >= MAX_DEPTH
 
         seen ||= {}.compare_by_identity
         return {} if seen[hash]
 
-        working = apply_rails_filter(hash, use_rails_filter && depth.zero?)
+        param_filter ||= rails_parameter_filter if use_rails_filter
+        working = use_rails_filter ? apply_rails_filter(hash, param_filter) : hash
         next_seen = seen.dup
         next_seen[hash] = true
         next_seen[working] = true unless working.equal?(hash)
@@ -75,38 +85,43 @@ module Cronitor
         {}
       end
 
-      def filter_value(value, use_rails_filter: true, depth: 0, seen: nil)
-        return value if depth >= MAX_DEPTH
+      def filter_value(value, use_rails_filter: true, depth: 0, seen: nil, param_filter: nil)
+        return FILTERED if depth >= MAX_DEPTH
 
+        param_filter ||= rails_parameter_filter if use_rails_filter
         case value
         when Hash
-          filter_hash(value, use_rails_filter: use_rails_filter, depth: depth, seen: seen)
+          filter_hash(value, use_rails_filter: use_rails_filter, depth: depth, seen: seen, param_filter: param_filter)
         when Array
           seen ||= {}.compare_by_identity
           return [] if seen[value]
 
           next_seen = seen.dup
           next_seen[value] = true
-          value.map { |item| filter_value(item, use_rails_filter: use_rails_filter, depth: depth + 1, seen: next_seen) }
+          value.map do |item|
+            filter_value(item, use_rails_filter: use_rails_filter, depth: depth + 1,
+                               seen: next_seen, param_filter: param_filter)
+          end
         when String
           sensitive_value?(value) ? FILTERED : value
         else
           value
         end
       rescue StandardError
-        value
+        FILTERED
       end
 
       def filter_and_truncate(value, max_length: DEFAULT_MAX_STRING_LENGTH, max_items: DEFAULT_MAX_ITEMS,
-                              use_rails_filter: true, depth: 0, seen: nil)
-        return truncate(safe_inspect(value), max_length) if depth >= MAX_DEPTH
+                              use_rails_filter: true, depth: 0, seen: nil, param_filter: nil)
+        return FILTERED if depth >= MAX_DEPTH
 
+        param_filter ||= rails_parameter_filter if use_rails_filter
         case value
         when Hash
           seen ||= {}.compare_by_identity
           return FILTERED if seen[value]
 
-          working = apply_rails_filter(value, use_rails_filter && depth.zero?)
+          working = use_rails_filter ? apply_rails_filter(value, param_filter) : value
           next_seen = seen.dup
           next_seen[value] = true
           next_seen[working] = true unless working.equal?(value)
@@ -133,7 +148,8 @@ module Cronitor
           next_seen[value] = true
           value.first(max_items).map do |item|
             filter_and_truncate(item, max_length: max_length, max_items: max_items,
-                                      use_rails_filter: use_rails_filter, depth: depth + 1, seen: next_seen)
+                                      use_rails_filter: use_rails_filter, depth: depth + 1,
+                                      seen: next_seen, param_filter: param_filter)
           end
         when String
           return FILTERED if sensitive_value?(value)
@@ -143,12 +159,24 @@ module Cronitor
           value
         else
           inspected = safe_inspect(value)
-          return FILTERED if sensitive_value?(inspected)
+          scrubbed = LocalVariables.scrub_secrets(inspected)
+          return FILTERED if sensitive_value?(scrubbed)
 
-          truncate(inspected, max_length)
+          truncate(scrubbed, max_length)
         end
       rescue StandardError
-        '<unreadable>'
+        FILTERED
+      end
+
+      def filter_context(hash, use_rails_filter: true)
+        return {} unless hash.is_a?(Hash)
+
+        param_filter = use_rails_filter ? rails_parameter_filter : nil
+        filtered = filter_context_value(hash, use_rails_filter: use_rails_filter, depth: 0,
+                                              seen: nil, param_filter: param_filter)
+        filtered.is_a?(Hash) ? filtered : {}
+      rescue StandardError
+        {}
       end
 
       def filter_query_string(raw_query, use_rails_filter: true)
@@ -178,6 +206,36 @@ module Cronitor
         filtered ? "#{base}?#{filtered}" : base
       rescue StandardError
         raw_path.to_s.split('?', 2).first
+      end
+
+      def filter_url(raw_url, use_rails_filter: true)
+        return raw_url unless raw_url.is_a?(String) && !raw_url.empty?
+
+        str = raw_url.gsub(URI_USERINFO_STRIP_RE, '\1')
+        before_frag, frag = str.split('#', 2)
+        base, query = before_frag.split('?', 2)
+        rebuilt = if query && !query.empty?
+                    filtered = filter_query_string(query, use_rails_filter: use_rails_filter)
+                    filtered ? "#{base}?#{filtered}" : base
+                  else
+                    base
+                  end
+        frag ? "#{rebuilt}##{frag}" : rebuilt
+      rescue StandardError
+        raw_url
+      end
+
+      def scrub_log_message(text)
+        return text unless text.is_a?(String) && !text.empty?
+
+        result = text.gsub(STARTED_IP_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
+        result = result.sub(ACTIVE_JOB_ARGS_RE, '')
+        param_filter = PARAMETERS_PREFIX_RE.match?(result) ? rails_parameter_filter : nil
+        result = scrub_kv_pairs(result, param_filter)
+        result = LocalVariables.scrub_secrets(result)
+        LocalVariables.scrub_luhn_cards(result)
+      rescue StandardError
+        text
       end
 
       def parse_query(str)
@@ -212,16 +270,201 @@ module Cronitor
 
       private
 
-      def apply_rails_filter(hash, enabled)
-        return hash unless enabled
+      def filter_context_value(value, use_rails_filter: true, depth: 0, seen: nil, param_filter: nil)
+        return FILTERED if depth >= MAX_DEPTH
 
-        param_filter = rails_parameter_filter
+        case value
+        when Hash
+          seen ||= {}.compare_by_identity
+          return FILTERED if seen[value]
+
+          working = use_rails_filter ? apply_rails_filter(value, param_filter) : value
+          next_seen = seen.dup
+          next_seen[value] = true
+          next_seen[working] = true unless working.equal?(value)
+
+          result = {}
+          working.each do |key, val|
+            next if key.nil?
+
+            key_str = key.to_s
+            result[key_str] = if sensitive_key?(key_str)
+                                FILTERED
+                              else
+                                filter_context_value(val, use_rails_filter: false, depth: depth + 1,
+                                                          seen: next_seen, param_filter: param_filter)
+                              end
+          end
+          result
+        when Array
+          seen ||= {}.compare_by_identity
+          return [] if seen[value]
+
+          next_seen = seen.dup
+          next_seen[value] = true
+          value.first(DEFAULT_MAX_ITEMS).map do |item|
+            filter_context_value(item, use_rails_filter: use_rails_filter, depth: depth + 1,
+                                       seen: next_seen, param_filter: param_filter)
+          end
+        when String
+          sensitive_value?(value) ? FILTERED : value
+        when Integer, Float, TrueClass, FalseClass, NilClass
+          value
+        when Symbol
+          value.to_s
+        when Time
+          value.respond_to?(:iso8601) ? value.iso8601 : value.to_s
+        when URI::Generic
+          filter_url(value.to_s)
+        else
+          if active_job_object?(value)
+            summarize_active_job(value, param_filter: param_filter)
+          elsif defined?(::Date) && value.is_a?(::Date)
+            value.respond_to?(:iso8601) ? value.iso8601 : value.to_s
+          else
+            "#<#{value.class.name || 'Object'}>"
+          end
+        end
+      rescue StandardError
+        FILTERED
+      end
+
+      def active_job_object?(value)
+        return true if defined?(::ActiveJob::Base) && value.is_a?(::ActiveJob::Base)
+
+        value.respond_to?(:job_id) && value.respond_to?(:queue_name) &&
+          value.respond_to?(:arguments) && value.respond_to?(:perform)
+      rescue StandardError
+        false
+      end
+
+      def summarize_active_job(job, param_filter: nil)
+        summary = { 'job_class' => job.class.name }
+        job_id = safe_read_attr(job, :job_id)
+        queue = safe_read_attr(job, :queue_name)
+        summary['job_id'] = job_id unless job_id.nil?
+        summary['queue'] = queue unless queue.nil?
+        args = safe_read_attr(job, :arguments)
+        if args.is_a?(Array)
+          summary['arguments'] = args.first(DEFAULT_MAX_ITEMS).map do |arg|
+            filter_and_truncate(arg, use_rails_filter: true, param_filter: param_filter)
+          end
+        end
+        summary.compact
+      rescue StandardError
+        { 'job_class' => job.class.name }.compact
+      end
+
+      def safe_read_attr(obj, name)
+        obj.respond_to?(name) ? obj.public_send(name) : nil
+      rescue StandardError
+        nil
+      end
+
+      def apply_rails_filter(hash, param_filter)
         return hash if param_filter.nil?
 
         filtered = param_filter.filter(hash)
         filtered.is_a?(Hash) ? filtered : hash
       rescue StandardError
         hash
+      end
+
+      def rails_filtered_key?(key, param_filter)
+        return false if param_filter.nil? || key.nil?
+
+        probe = 'cronitor_probe_value'
+        if param_filter.respond_to?(:filter_param)
+          param_filter.filter_param(key, probe) != probe
+        else
+          filtered = param_filter.filter(key => probe)
+          filtered.is_a?(Hash) && filtered[key] != probe
+        end
+      rescue StandardError
+        false
+      end
+
+      def scrub_kv_pairs(str, param_filter)
+        out = +''
+        idx = 0
+        len = str.length
+
+        while idx < len
+          match = KV_KEY_PREFIX_RE.match(str, idx)
+          if match.nil?
+            out << str[idx..-1]
+            break
+          end
+
+          key = match[2] || match[5] || match[8]
+          out << str[idx...match.begin(0)]
+          out << match[0]
+
+          val_start = match.end(0)
+          if sensitive_key?(key) || rails_filtered_key?(key, param_filter)
+            val_end = scan_value_end(str, val_start)
+            if val_end > val_start
+              out << FILTERED
+              idx = val_end
+            else
+              idx = val_start
+            end
+          else
+            idx = val_start
+          end
+        end
+
+        out
+      rescue StandardError
+        str
+      end
+
+      def scan_value_end(str, pos)
+        len = str.length
+        return pos if pos >= len
+
+        ch = str[pos]
+        if ch == '{' || ch == '['
+          close_ch = ch == '{' ? '}' : ']'
+          depth = 0
+          in_quote = nil
+          i = pos
+          while i < len
+            c = str[i]
+            if in_quote
+              if c == '\\'
+                i += 2
+                next
+              elsif c == in_quote
+                in_quote = nil
+              end
+            elsif c == '"' || c == "'"
+              in_quote = c
+            elsif c == ch
+              depth += 1
+            elsif c == close_ch
+              depth -= 1
+              return i + 1 if depth.zero?
+            end
+            i += 1
+          end
+          len
+        elsif ch == '"' || ch == "'"
+          i = pos + 1
+          while i < len
+            c = str[i]
+            if c == '\\'
+              i += 2
+              next
+            elsif c == ch
+              return i + 1
+            end
+            i += 1
+          end
+          len
+        else
+          str.index(VALUE_DELIM_RE, pos) || len
+        end
       end
 
       def format_query_hash(hash, prefix = nil)

@@ -10,39 +10,35 @@ end
 
 module Cronitor
   module Sidekiq
-    ACTIVE_KEY = :__cronitor_sidekiq_active
-
-    @auto_enable = true
-    @auto_installed = false
+    @auto_enable = true if @auto_enable.nil?
+    @auto_installed = false if @auto_installed.nil?
+    @auto_installed_entry = nil if @auto_installed_entry.nil?
+    @configure_server_registered = false if @configure_server_registered.nil?
 
     class << self
-      def auto_enable
-        @auto_enable
-      end
-
-      def auto_enable=(value)
-        @auto_enable = !!value
-        if @auto_enable
-          install! if defined?(::Sidekiq)
-        else
-          uninstall!
-        end
-      end
-
-      def active_in_current_thread?
-        Thread.current[ACTIVE_KEY] == true
-      end
-
       def install!
         return unless auto_enable
-        return unless defined?(::Sidekiq) && ::Sidekiq.respond_to?(:configure_server)
+        return unless defined?(::Sidekiq)
 
+        if sidekiq_server?
+          chain = live_server_middleware_chain
+          if chain && chain.respond_to?(:exists?)
+            add_to_chain(chain)
+            return
+          end
+        end
+
+        return unless ::Sidekiq.respond_to?(:configure_server)
+        return if @configure_server_registered
+
+        @configure_server_registered = true
         ::Sidekiq.configure_server do |config|
-          config.server_middleware do |chain|
-            unless chain.exists?(ServerMiddleware)
-              chain.add(ServerMiddleware)
-              @auto_installed = true
-            end
+          next unless auto_enable
+
+          config.server_middleware do |server_chain|
+            next unless auto_enable
+
+            add_to_chain(server_chain)
           end
         end
       rescue StandardError => e
@@ -51,34 +47,35 @@ module Cronitor
 
       def uninstall!
         return unless @auto_installed
-        return unless defined?(::Sidekiq) && ::Sidekiq.respond_to?(:configure_server)
+        return unless defined?(::Sidekiq)
+
+        chain = live_server_middleware_chain
+        if chain && chain.respond_to?(:remove)
+          remove_from_chain_if_auto_installed(chain)
+          return
+        end
+
+        return unless ::Sidekiq.respond_to?(:configure_server)
 
         ::Sidekiq.configure_server do |config|
-          config.server_middleware do |chain|
-            chain.remove(ServerMiddleware)
+          config.server_middleware do |c|
+            remove_from_chain_if_auto_installed(c)
           end
         end
-        @auto_installed = false
       rescue StandardError => e
         Cronitor.log_internal(:warn, "Cronitor could not unregister Sidekiq server middleware: #{e}")
       end
 
       def middleware_registered?
         return false unless defined?(::Sidekiq)
+        return false unless defined?(ServerMiddleware)
 
-        found = false
-        if ::Sidekiq.respond_to?(:configure_server)
-          ::Sidekiq.configure_server do |config|
-            config.server_middleware do |chain|
-              found = chain.exists?(ServerMiddleware)
-            end
-          end
-        end
-        return true if found
+        chain = live_server_middleware_chain
+        if chain && chain.respond_to?(:exists?)
+          return true if chain.exists?(ServerMiddleware)
+          return true if chain_contains_cronitor_subclass?(chain)
 
-        if ::Sidekiq.respond_to?(:default_configuration) &&
-           ::Sidekiq.default_configuration.respond_to?(:server_middleware)
-          return ::Sidekiq.default_configuration.server_middleware.exists?(ServerMiddleware)
+          return false
         end
 
         @auto_installed == true
@@ -86,9 +83,84 @@ module Cronitor
         @auto_installed == true
       end
 
+      def live_server_middleware_chain(config = nil)
+        if config && config.respond_to?(:server_middleware)
+          chain = config.server_middleware
+          return chain if chain && chain.respond_to?(:entries)
+        end
+        return nil unless defined?(::Sidekiq)
+
+        if ::Sidekiq.respond_to?(:default_configuration)
+          default_cfg = ::Sidekiq.default_configuration
+          if default_cfg && default_cfg.respond_to?(:server_middleware)
+            chain = default_cfg.server_middleware
+            return chain if chain && chain.respond_to?(:entries)
+          end
+        end
+
+        if ::Sidekiq.respond_to?(:server_middleware)
+          chain = ::Sidekiq.server_middleware
+          return chain if chain && chain.respond_to?(:entries)
+        end
+
+        nil
+      rescue StandardError
+        nil
+      end
+
       def reset_state_for_test!
         @auto_installed = false
+        @auto_installed_entry = nil
+        @configure_server_registered = false
         @auto_enable = true
+      end
+
+      private
+
+      def sidekiq_server?
+        defined?(::Sidekiq) && ::Sidekiq.respond_to?(:server?) && !!::Sidekiq.server?
+      rescue StandardError
+        false
+      end
+
+      def add_to_chain(chain)
+        return if chain.exists?(ServerMiddleware)
+
+        chain.add(ServerMiddleware)
+        @auto_installed = true
+        @auto_installed_entry = find_chain_entry(chain, ServerMiddleware)
+      end
+
+      def remove_from_chain_if_auto_installed(chain)
+        return unless chain && chain.respond_to?(:remove)
+
+        current_entry = find_chain_entry(chain, ServerMiddleware)
+        return if current_entry.nil?
+        return if @auto_installed_entry && !current_entry.equal?(@auto_installed_entry)
+
+        chain.remove(ServerMiddleware)
+        @auto_installed = false
+        @auto_installed_entry = nil
+      end
+
+      def find_chain_entry(chain, klass)
+        return nil unless chain.respond_to?(:entries)
+
+        chain.entries.find do |entry|
+          entry_klass = entry.respond_to?(:klass) ? entry.klass : entry
+          entry_klass == klass
+        end
+      end
+
+      def chain_contains_cronitor_subclass?(chain)
+        return false unless chain.respond_to?(:entries)
+
+        chain.entries.any? do |entry|
+          entry_klass = entry.respond_to?(:klass) ? entry.klass : entry
+          entry_klass.is_a?(Class) && entry_klass < ServerMiddleware
+        end
+      rescue StandardError
+        false
       end
     end
 
@@ -96,9 +168,11 @@ module Cronitor
       attr_accessor :config
 
       def call(_worker, job_payload, queue)
+        return yield if step_aside?
+
         monitored = should_ping?(job_payload)
         series = monitored ? Time.now.to_f : nil
-        ping(job_payload: job_payload, state: 'run', series: series) if monitored
+        invoke_ping(job_payload: job_payload, state: 'run', series: series) if monitored
 
         previous_active = Thread.current[ACTIVE_KEY]
         Thread.current[ACTIVE_KEY] = true
@@ -110,10 +184,8 @@ module Cronitor
             prepare_scope(scope, job_payload, queue)
             begin
               yield
-            rescue Exception => e # rubocop:disable Lint/RescueException
-              raise if e.is_a?(SystemExit) || e.is_a?(SignalException)
-
-              ping(job_payload: job_payload, state: 'fail', message: e.to_s, series: series) if monitored
+            rescue StandardError => e
+              invoke_ping(job_payload: job_payload, state: 'fail', message: e.to_s, series: series) if monitored
               capture_error(job_payload, e)
               raise
             end
@@ -123,11 +195,57 @@ module Cronitor
           Thread.current[ACTIVE_KEY] = previous_active
         end
 
-        ping(job_payload: job_payload, state: 'complete', series: series) if monitored
+        invoke_ping(job_payload: job_payload, state: 'complete', series: series) if monitored
         result
       end
 
       private
+
+      def step_aside?
+        chain = Cronitor::Sidekiq.live_server_middleware_chain(config)
+        return false unless chain && chain.respond_to?(:entries)
+
+        entries = chain.entries
+        return false unless entries.is_a?(Array)
+
+        legacy_class = defined?(::Sidekiq::Cronitor::ServerMiddleware) ? ::Sidekiq::Cronitor::ServerMiddleware : nil
+        legacy_is_distinct = legacy_class.is_a?(Class) && !(legacy_class <= ServerMiddleware)
+
+        entries.any? do |entry|
+          klass = entry.respond_to?(:klass) ? entry.klass : entry
+          next false unless klass.is_a?(Class)
+          next false if klass == self.class
+
+          if klass < ServerMiddleware
+            self.class == ServerMiddleware || klass < self.class
+          elsif legacy_is_distinct && klass <= legacy_class
+            true
+          else
+            klass.name == 'Sidekiq::Cronitor::ServerMiddleware'
+          end
+        end
+      rescue StandardError
+        false
+      end
+
+      def invoke_ping(job_payload:, state:, message: nil, series: nil)
+        if ping_accepts_series?
+          ping(job_payload: job_payload, state: state, message: message, series: series)
+        else
+          ping(job_payload: job_payload, state: state, message: message)
+        end
+      end
+
+      def ping_accepts_series?
+        return @ping_accepts_series unless @ping_accepts_series.nil?
+
+        params = method(:ping).parameters
+        @ping_accepts_series = params.any? do |type, name|
+          type == :keyrest || ((type == :key || type == :keyreq) && name == :series)
+        end
+      rescue StandardError
+        true
+      end
 
       def prepare_scope(scope, job_payload, queue)
         scope.clear_breadcrumbs
@@ -217,8 +335,7 @@ module Cronitor
       end
 
       def should_ping?(job_payload)
-        api_key = cronitor(job_payload).api_key
-        !api_key.nil? && !api_key.to_s.strip.empty? && !cronitor_disabled?(job_payload)
+        !cronitor(job_payload).api_key.nil? && !cronitor_disabled?(job_payload)
       end
     end
   end
