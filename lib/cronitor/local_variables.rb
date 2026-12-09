@@ -4,7 +4,8 @@ module Cronitor
   module LocalVariables
     TRACE_GUARD_KEY = :__cronitor_local_vars_guard
     MAX_VARS = 50
-    MAX_REFERENCE_DEPTH = 3
+    MAX_DETACH_DEPTH = 3
+    MAX_DETACH_ITEMS = 10
     MAX_VALUE_LENGTH = 256
     MAX_INSPECT_STRING_LENGTH = 4096
     FILTERED = '[Filtered]'
@@ -27,6 +28,18 @@ module Cronitor
       /(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#]+)/.freeze
     IDENT_KV_RE =
       /(^|[\s{,(\[;<"'])(@?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?::(?![:\/])|=(?![=>]))\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#"']+)/.freeze
+
+    class DetachedValue
+      attr_reader :text
+
+      def initialize(text)
+        @text = text
+      end
+
+      def inspect
+        @text
+      end
+    end
 
     class FallbackWeakKeyMap
       def initialize
@@ -275,41 +288,62 @@ module Cronitor
             vars[key] = FILTERED_SENTINEL
           else
             value = read_local(binding_obj, name)
-            vars[key] = if String === value && value.instance_of?(String) && value.length > MAX_INSPECT_STRING_LENGTH
-                          prefix = value[0, MAX_INSPECT_STRING_LENGTH]
-                          String.new(prefix, encoding: prefix.encoding)
-                        else
-                          value
-                        end
+            vars[key] = detach_value(value)
           end
         end
-        vars.each { |key, value| vars[key] = format_value(value) if references_exception?(value, 0) }
         vars
       rescue Exception # rubocop:disable Lint/RescueException
         {}
+      end
+
+      def detach_value(value, depth = 0)
+        case value
+        when nil, true, false
+          value
+        when Integer, Float, Symbol
+          return value if value.instance_of?(Integer) || value.instance_of?(Float) || value.instance_of?(Symbol)
+
+          DetachedValue.new(placeholder_for(value))
+        when String
+          if value.instance_of?(String) && value.length > MAX_INSPECT_STRING_LENGTH
+            prefix = value[0, MAX_INSPECT_STRING_LENGTH]
+            String.new(prefix, encoding: prefix.encoding)
+          else
+            value.instance_of?(String) ? value : DetachedValue.new(placeholder_for(value))
+          end
+        when Array
+          return DetachedValue.new('[...]') if depth >= MAX_DETACH_DEPTH || !value.instance_of?(Array)
+
+          value.first(MAX_DETACH_ITEMS).map { |item| detach_value(item, depth + 1) }
+        when Hash
+          return DetachedValue.new('{...}') if depth >= MAX_DETACH_DEPTH || !value.instance_of?(Hash)
+
+          copy = {}
+          value.first(MAX_DETACH_ITEMS).each do |k, v|
+            key = detach_value(k, depth + 1)
+            copy[key] = detach_value(v, depth + 1) if key.instance_of?(String) || key.is_a?(Symbol) || key.is_a?(Numeric)
+          end
+          copy
+        else
+          DetachedValue.new(placeholder_for(value))
+        end
+      rescue SignalException, SystemExit
+        raise
+      rescue Exception # rubocop:disable Lint/RescueException
+        DetachedValue.new('<unrepresentable>')
+      end
+
+      def placeholder_for(value)
+        name = value.class.name
+        name ? "#<#{name}>" : '<unrepresentable>'
+      rescue Exception # rubocop:disable Lint/RescueException
+        '<unrepresentable>'
       end
 
       def read_local(binding_obj, name)
         binding_obj.local_variable_get(name)
       rescue Exception # rubocop:disable Lint/RescueException
         UNREADABLE_SENTINEL
-      end
-
-      def references_exception?(value, depth)
-        return false if depth > MAX_REFERENCE_DEPTH
-
-        case value
-        when Exception
-          true
-        when Array
-          value.first(MAX_VARS).any? { |item| references_exception?(item, depth + 1) }
-        when Hash
-          value.first(MAX_VARS).any? { |k, v| references_exception?(k, depth + 1) || references_exception?(v, depth + 1) }
-        else
-          false
-        end
-      rescue Exception # rubocop:disable Lint/RescueException
-        true
       end
 
       def format_value(value)
