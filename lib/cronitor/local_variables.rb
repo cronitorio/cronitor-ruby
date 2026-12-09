@@ -7,7 +7,7 @@ module Cronitor
     MAX_DETACH_DEPTH = 3
     MAX_DETACH_ITEMS = 10
     MAX_DETACH_NODES = 300
-    DETACH_BUDGET_KEY = :cronitor_detach_budget
+    DETACH_NODES_PER_VAR = 40
     MAX_VALUE_LENGTH = 256
     MAX_INSPECT_STRING_LENGTH = 4096
     FILTERED = '[Filtered]'
@@ -264,7 +264,8 @@ module Cronitor
         binding_obj = safe_binding(tp)
         return if binding_obj.nil?
 
-        Thread.current[DETACH_BUDGET_KEY] = MAX_DETACH_NODES
+        @detach_nodes_used = 0
+        @detach_var_limit = MAX_DETACH_NODES
         raw = collect_raw_vars(binding_obj)
         entry = raw.empty? ? EMPTY_FORMATTED_ENTRY : [:raw, raw]
         with_mutex(@locals_mutex) { @locals_map[exc] = entry }
@@ -285,12 +286,16 @@ module Cronitor
         return {} unless names.is_a?(Array) && !names.empty?
 
         vars = {}
-        names.first(MAX_VARS).each do |name|
+        selected = names.first(MAX_VARS)
+        selected.each_with_index do |name, idx|
           key = name.to_s
           if sensitive_name?(key)
             vars[key] = FILTERED_SENTINEL
           else
             value = read_local(binding_obj, name)
+            remaining = MAX_DETACH_NODES - @detach_nodes_used
+            share = [DETACH_NODES_PER_VAR, remaining / (selected.size - idx)].max
+            @detach_var_limit = @detach_nodes_used + share
             vars[key] = detach_value(value)
           end
         end
@@ -300,12 +305,10 @@ module Cronitor
       end
 
       def detach_value(value, depth = 0)
-        budget = Thread.current[DETACH_BUDGET_KEY]
-        if budget
-          return DetachedValue.new('<truncated>') if budget <= 0
+        used = @detach_nodes_used || 0
+        return DetachedValue.new('<truncated>') if used >= (@detach_var_limit || MAX_DETACH_NODES)
 
-          Thread.current[DETACH_BUDGET_KEY] = budget - 1
-        end
+        @detach_nodes_used = used + 1
 
         case value
         when NilClass
