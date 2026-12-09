@@ -21,7 +21,9 @@ module Cronitor
     PARAMETERS_PREFIX_RE = /\bParameters:\s*/.freeze
     KV_KEY_PREFIX_RE =
       /(?:(["'])([A-Za-z0-9_.\-]+)\1(\s*(?:=>|:)\s*))|(?:(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*))|(?:(^|[\s{,(\[;<])([A-Za-z_][A-Za-z0-9_]*)(\s*(?:=>|:(?![:\/])|=(?![=>]))\s*))/.freeze
-    DEFAULT_INSPECT_IVARS_RE = /\A#<[^\s:]+:0x[0-9a-f]+\s@/i.freeze
+    INSPECT_CLASS_NAME = '(?:[A-Za-z_][\w]*(?:::[A-Za-z_][\w]*)*|#<Class:0x[0-9a-f]+>)'
+    DEFAULT_INSPECT_IVARS_RE = /\A#<#{INSPECT_CLASS_NAME}:0x[0-9a-f]+\s@/i.freeze
+    EMBEDDED_DEFAULT_INSPECT_RE = /#<(#{INSPECT_CLASS_NAME}):0x[0-9a-f]+\s@[^<>]*(?:<(?!#)[^<>]*>[^<>]*)*>/.freeze
     VALUE_DELIM_RE = /[\s,})\]>&;#]/.freeze
 
     class << self
@@ -422,9 +424,18 @@ module Cronitor
         nil
       end
 
+      def safe_class_name(value)
+        name = value.class.name
+        name || 'Class'
+      rescue StandardError
+        'Class'
+      end
+
       def filter_inspected_object(value, max_length: DEFAULT_MAX_STRING_LENGTH, param_filter: nil)
         inspected = safe_inspect(value)
-        return "#<#{value.class}>" if DEFAULT_INSPECT_IVARS_RE.match?(inspected)
+        return "#<#{safe_class_name(value)}>" if DEFAULT_INSPECT_IVARS_RE.match?(inspected)
+
+        inspected = inspected.gsub(EMBEDDED_DEFAULT_INSPECT_RE) { "#<#{Regexp.last_match(1)}>" }
 
         scrubbed = LocalVariables.scrub_secrets(inspected)
         scrubbed = scrub_kv_pairs(scrubbed, param_filter) if param_filter
