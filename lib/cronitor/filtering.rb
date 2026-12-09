@@ -21,7 +21,7 @@ module Cronitor
     PARAMETERS_PREFIX_RE = /\bParameters:\s*/.freeze
     KV_KEY_PREFIX_RE =
       /(?:(["'])([A-Za-z0-9_.\-]+)\1(\s*(?:=>|:)\s*))|(?:(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*))|(?:(^|[\s{,(\[;<])([A-Za-z_][A-Za-z0-9_]*)(\s*(?:=>|:(?![:\/])|=(?![=>]))\s*))/.freeze
-    INSPECT_CLASS_NAME = '(?:[A-Za-z_][\w]*(?:::[A-Za-z_][\w]*)*|#<Class:0x[0-9a-f]+>)'
+    INSPECT_CLASS_NAME = '(?:[[:alpha:]_][[:alnum:]_]*(?:::[[:alpha:]_][[:alnum:]_]*)*|#<Class:0x[0-9a-f]+>)'
     DEFAULT_INSPECT_IVARS_RE = /\A#<#{INSPECT_CLASS_NAME}:0x[0-9a-f]+\s@/i.freeze
     EMBEDDED_DEFAULT_INSPECT_RE = /#<(#{INSPECT_CLASS_NAME}):0x[0-9a-f]+\s@[^<>]*(?:<(?!#)[^<>]*>[^<>]*)*>/.freeze
     VALUE_DELIM_RE = /[\s,})\]>&;#]/.freeze
@@ -305,7 +305,7 @@ module Cronitor
             next if key.nil?
 
             key_str = key.to_s
-            result[key_str] = if sensitive_key?(key_str)
+            result[key_str] = if sensitive_key?(key_str) || rails_filtered_key?(key, param_filter)
                                 FILTERED
                               else
                                 filter_context_value(val, use_rails_filter: false, depth: depth + 1,
@@ -329,6 +329,21 @@ module Cronitor
           value
         when Symbol
           value.to_s
+        when Struct
+          if Struct.instance_method(:each_pair).owner == Struct
+            filter_context_value(struct_to_hash(value), use_rails_filter: use_rails_filter, depth: depth + 1,
+                                                         seen: seen, param_filter: param_filter)
+          else
+            filter_inspected_object(value, param_filter: param_filter || rails_parameter_filter)
+          end
+        when Set
+          if Set.instance_method(:to_a).owner == Set
+            filter_context_value(Set.instance_method(:to_a).bind(value).call, use_rails_filter: use_rails_filter,
+                                                                              depth: depth + 1, seen: seen,
+                                                                              param_filter: param_filter)
+          else
+            filter_inspected_object(value, param_filter: param_filter || rails_parameter_filter)
+          end
         when Time
           value.respond_to?(:iso8601) ? value.iso8601 : value.to_s
         when URI::Generic
@@ -422,6 +437,12 @@ module Cronitor
         h.is_a?(Hash) ? h : nil
       rescue StandardError
         nil
+      end
+
+      def struct_to_hash(value)
+        hash = {}
+        Struct.instance_method(:each_pair).bind(value).call { |name, member| hash[name.to_s] = member }
+        hash
       end
 
       def safe_class_name(value)
