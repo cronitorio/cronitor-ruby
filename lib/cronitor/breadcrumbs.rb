@@ -25,13 +25,14 @@ module Cronitor
         return super if equal?(Cronitor.logger)
         return super unless Cronitor.breadcrumbs_logger.include?(:logger)
         return super if Thread.current[LOGGER_GUARD_KEY] || Thread.current[Cronitor::INTERNAL_LOG_GUARD_KEY]
-        return super if @logdev.nil?
 
         sev = severity || ::Logger::UNKNOWN
         current_level = safe_logger_level
         return super if current_level.is_a?(Integer) && sev < current_level
 
         if message.nil? && block
+          return super if @logdev.nil?
+
           evaluated = block.call
           result = evaluated.nil? ? super(severity, nil, progname) { nil } : super(severity, evaluated, progname)
           record_logger_breadcrumb(sev, evaluated, progname.nil? ? @progname : progname)

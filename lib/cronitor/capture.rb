@@ -41,8 +41,6 @@ module Cronitor
     APP_DIRS_PATTERN = '(bin|exe|app|config|lib|test|spec)'
 
     THREAD_JOB_KEY = :cronitor_current_job
-    CAPTURED_IVAR = :@__cronitor_captured
-    OPTED_OUT_IVAR = :@__cronitor_opted_out
 
     JobContext = Struct.new(:monitor, :series, :env)
 
@@ -73,7 +71,6 @@ module Cronitor
       # True when an event for this exception object has been queued.
       def captured?(exception)
         return false if exception.nil?
-        return true if exception.instance_variable_defined?(CAPTURED_IVAR)
 
         with_mutex(@exception_state_mutex) { !@captured_exceptions[exception].nil? }
       rescue StandardError
@@ -82,7 +79,6 @@ module Cronitor
 
       def opted_out?(exception)
         return false if exception.nil?
-        return true if exception.instance_variable_defined?(OPTED_OUT_IVAR)
 
         with_mutex(@exception_state_mutex) { !@opted_out_exceptions[exception].nil? }
       rescue StandardError
@@ -92,11 +88,7 @@ module Cronitor
       def mark_opted_out(exception)
         return nil if exception.nil?
 
-        if exception.frozen?
-          with_mutex(@exception_state_mutex) { @opted_out_exceptions[exception] = true }
-        else
-          exception.instance_variable_set(OPTED_OUT_IVAR, true)
-        end
+        with_mutex(@exception_state_mutex) { @opted_out_exceptions[exception] = true }
       rescue StandardError
         nil
       end
@@ -209,11 +201,7 @@ module Cronitor
       def mark_captured(exception)
         return nil if exception.nil?
 
-        if exception.frozen?
-          with_mutex(@exception_state_mutex) { @captured_exceptions[exception] = true }
-        else
-          exception.instance_variable_set(CAPTURED_IVAR, true)
-        end
+        with_mutex(@exception_state_mutex) { @captured_exceptions[exception] = true }
       rescue StandardError
         nil
       end

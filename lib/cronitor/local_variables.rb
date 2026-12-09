@@ -2,7 +2,6 @@
 
 module Cronitor
   module LocalVariables
-    VARS_IVAR = :@__cronitor_local_vars
     TRACE_GUARD_KEY = :__cronitor_local_vars_guard
     MAX_VARS = 50
     MAX_VALUE_LENGTH = 256
@@ -10,11 +9,13 @@ module Cronitor
     FILTERED = '[Filtered]'
     FILTERED_SENTINEL = Object.new.freeze
     UNREADABLE_SENTINEL = Object.new.freeze
+    EMPTY_FORMATTED_ENTRY = [:formatted, {}.freeze].freeze
 
     SENSITIVE_SUBSTRING_RE =
-      /(?:password|passwd|secret|token|api[_-]?key|credential|session|csrf|cookie|private[_-]?key|access[_-]?key|bearer|signature|authorization)/i.freeze
-    SENSITIVE_SEGMENT_EDGE_RE =
-      /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv|cvc|iban|ssn|pin)|(?:auth|jwt|dsn|card|cvv|cvc|iban|ssn|pin)(?:\z|[^a-z0-9])/i.freeze
+      /(?:password|passwd|secret|token|api[_-]?key|credential|session|csrf|cookie|private[_-]?key|access[_-]?key|bearer|signature|authorization|auth[_-]?key|basic[_-]?auth|credit[_-]?card|pin[_-]?code|card[_-]?number)/i.freeze
+    SENSITIVE_TOKEN_RE =
+      /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv|cvc|iban|ssn|pin)(?:\z|[^a-z0-9])/i.freeze
+    IPV4_RE = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])/.freeze
     DIGIT_RUN_RE = /\d+(?:[ \-.]\d+)*/.freeze
 
     URI_USERINFO_RE = %r{([a-z][a-z0-9+.\-]*://)([^\s/@"'<>]+)@}i.freeze
@@ -26,8 +27,71 @@ module Cronitor
     IDENT_KV_RE =
       /(^|[\s{,(\[;<"'])(@?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?::(?![:\/])|=(?![=>]))\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#"']+)/.freeze
 
+    class FallbackWeakKeyMap
+      def initialize(mutex)
+        @mutex = mutex
+        @tokens = ObjectSpace::WeakMap.new
+        @entries = {}
+      end
+
+      def [](key)
+        token = @tokens[key]
+        return nil if token.nil?
+
+        entry = @entries[key.object_id]
+        return nil unless entry && entry[0].equal?(token)
+
+        entry[1]
+      end
+
+      def []=(key, value)
+        return nil if key.frozen?
+
+        oid = key.object_id
+        existing_token = @tokens[key]
+        if existing_token
+          entry = @entries[oid]
+          if entry && entry[0].equal?(existing_token)
+            entry[1] = value
+            return value
+          end
+        end
+
+        token = Object.new
+        @tokens[key] = token
+        @entries[oid] = [token, value]
+        ObjectSpace.define_finalizer(key, self.class.make_finalizer(@entries, @mutex, oid, token))
+        value
+      end
+
+      def self.make_finalizer(entries, mutex, oid, token)
+        proc do
+          if mutex.owned?
+            entry = entries[oid]
+            entries.delete(oid) if entry && entry[0].equal?(token)
+          else
+            begin
+              mutex.synchronize do
+                entry = entries[oid]
+                entries.delete(oid) if entry && entry[0].equal?(token)
+              end
+            rescue ThreadError
+              entry = entries[oid]
+              entries.delete(oid) if entry && entry[0].equal?(token)
+            end
+          end
+        end
+      end
+    end
+
     @mutex = Mutex.new
     @tracepoint = nil
+    @locals_mutex = Mutex.new
+    @locals_map = if ObjectSpace.const_defined?(:WeakKeyMap)
+                    ObjectSpace::WeakKeyMap.new
+                  else
+                    FallbackWeakKeyMap.new(@locals_mutex)
+                  end
 
     class << self
       def enabled?
@@ -50,16 +114,27 @@ module Cronitor
 
       def for_exception(exc)
         return nil unless Cronitor.include_local_variables
-        return nil unless exc.instance_variable_defined?(VARS_IVAR)
+        return nil if exc.nil?
 
-        raw = exc.instance_variable_get(VARS_IVAR)
+        entry = with_mutex(@locals_mutex) { @locals_map[exc] }
+        return nil if entry.nil?
+
+        if entry[0] == :formatted
+          formatted = entry[1]
+          return formatted.empty? ? nil : formatted.dup
+        end
+
+        raw = entry[1]
         return nil unless raw.is_a?(Hash) && !raw.empty?
 
         formatted = {}
         raw.each do |key, value|
           formatted[key] = format_value(value)
         end
-        formatted
+        with_mutex(@locals_mutex) { @locals_map[exc] = [:formatted, formatted] }
+        formatted.dup
+      rescue SignalException, SystemExit
+        raise
       rescue Exception # rubocop:disable Lint/RescueException
         nil
       end
@@ -73,22 +148,49 @@ module Cronitor
                      else
                        str
                      end
-        SENSITIVE_SEGMENT_EDGE_RE.match?(normalized)
+        SENSITIVE_TOKEN_RE.match?(normalized)
       end
 
       def contains_luhn_card?(text)
         return false unless text.is_a?(String)
         return false if text.count('0-9') < 13
 
-        text.scan(DIGIT_RUN_RE).each do |run|
+        cleaned = text.gsub(IPV4_RE) do |match|
+          if Regexp.last_match(1).to_i <= 255 &&
+             Regexp.last_match(2).to_i <= 255 &&
+             Regexp.last_match(3).to_i <= 255 &&
+             Regexp.last_match(4).to_i <= 255
+            ','
+          else
+            match
+          end
+        end
+
+        cleaned.scan(DIGIT_RUN_RE).each do |run|
           groups = run.split(/[ \-.]/)
           count = groups.length
           i = 0
           while i < count
-            digits = +''
-            j = i
+            group = groups[i]
+            if group.length >= 13 && group.length <= 19
+              return true if luhn_valid?(group)
+
+              i += 1
+              next
+            end
+
+            unless group.length >= 3 && group.length <= 6
+              i += 1
+              next
+            end
+
+            digits = +group
+            j = i + 1
             while j < count
-              digits << groups[j]
+              nxt = groups[j]
+              break unless nxt.length >= 3 && nxt.length <= 6
+
+              digits << nxt
               len = digits.length
               break if len > 19
               return true if len >= 13 && luhn_valid?(digits)
@@ -123,18 +225,32 @@ module Cronitor
 
       private
 
+      def with_mutex(mutex)
+        entered = false
+        mutex.synchronize do
+          entered = true
+          yield
+        end
+      rescue ThreadError
+        raise if entered
+
+        yield
+      end
+
       def handle_raise(tp)
         return if Thread.current[TRACE_GUARD_KEY]
 
         Thread.current[TRACE_GUARD_KEY] = true
         exc = tp.raised_exception
         return if exc.nil? || exc.frozen?
-        return if exc.instance_variable_defined?(VARS_IVAR)
+        return if with_mutex(@locals_mutex) { !@locals_map[exc].nil? }
 
         binding_obj = safe_binding(tp)
         return if binding_obj.nil?
 
-        exc.instance_variable_set(VARS_IVAR, collect_raw_vars(binding_obj))
+        raw = collect_raw_vars(binding_obj)
+        entry = raw.empty? ? EMPTY_FORMATTED_ENTRY : [:raw, raw]
+        with_mutex(@locals_mutex) { @locals_map[exc] = entry }
       rescue Exception # rubocop:disable Lint/RescueException
         nil
       ensure
@@ -157,7 +273,13 @@ module Cronitor
           if sensitive_name?(key)
             vars[key] = FILTERED_SENTINEL
           else
-            vars[key] = read_local(binding_obj, name)
+            value = read_local(binding_obj, name)
+            vars[key] = if String === value && value.instance_of?(String) && value.length > MAX_INSPECT_STRING_LENGTH
+                          prefix = value[0, MAX_INSPECT_STRING_LENGTH]
+                          String.new(prefix, encoding: prefix.encoding)
+                        else
+                          value
+                        end
           end
         end
         vars
@@ -180,6 +302,8 @@ module Cronitor
         return FILTERED if contains_luhn_card?(scrubbed)
 
         scrubbed.length <= MAX_VALUE_LENGTH ? scrubbed : scrubbed[0, MAX_VALUE_LENGTH]
+      rescue SignalException, SystemExit
+        raise
       rescue Exception # rubocop:disable Lint/RescueException
         '<unrepresentable>'
       end
@@ -191,10 +315,14 @@ module Cronitor
                 value.inspect
               end
         String === raw ? raw : raw.to_s
+      rescue SignalException, SystemExit
+        raise
       rescue Exception # rubocop:disable Lint/RescueException
         begin
           klass = value.class.name
           klass ? "<unrepresentable #{klass}>" : '<unrepresentable>'
+        rescue SignalException, SystemExit
+          raise
         rescue Exception # rubocop:disable Lint/RescueException
           '<unrepresentable>'
         end
@@ -233,6 +361,8 @@ module Cronitor
             match
           end
         end
+      rescue SignalException, SystemExit
+        raise
       rescue Exception # rubocop:disable Lint/RescueException
         text
       end

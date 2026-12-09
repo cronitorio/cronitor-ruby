@@ -4,6 +4,8 @@ module Cronitor
   class Scope
     USE_FIBER_STORAGE = Fiber.respond_to?(:[]) && Fiber.respond_to?(:[]=)
     ISOLATED_SCOPE_KEY = :__cronitor_isolated_scope
+    INHERITED_SCOPE_KEY = :__cronitor_inherited_scope
+    THREAD_ACTIVE_SCOPE_KEY = :__cronitor_thread_active_scope
     MAX_BREADCRUMB_MESSAGE_BYTES = 8 * 1024
     MAX_BREADCRUMB_DATA_VALUE_BYTES = 2 * 1024
 
@@ -98,30 +100,33 @@ module Cronitor
       end
     end
 
+    @fiber_switch_mutex = Mutex.new
+    @fiber_switch_depth = 0
+    @fiber_switch_tp = nil
+
     class << self
       def global
         @global ||= new
       end
 
       def isolated
-        raw = if USE_FIBER_STORAGE
-                Fiber[ISOLATED_SCOPE_KEY]
-              else
-                Thread.current.thread_variable_get(ISOLATED_SCOPE_KEY)
-              end
-        return nil if raw.nil?
+        if USE_FIBER_STORAGE
+          raw = Fiber[ISOLATED_SCOPE_KEY]
+          live = live_scope(raw)
+          Fiber[ISOLATED_SCOPE_KEY] = live unless live.equal?(raw)
+          return live
+        end
 
-        live = raw
-        live = live.parent while live && live.closed?
-        self.isolated = live unless live.equal?(raw)
-        live
+        resolve_fiber_scope
       end
 
       def isolated=(scope)
         if USE_FIBER_STORAGE
           Fiber[ISOLATED_SCOPE_KEY] = scope
         else
-          Thread.current.thread_variable_set(ISOLATED_SCOPE_KEY, scope)
+          Thread.current[ISOLATED_SCOPE_KEY] = scope
+          Thread.current[INHERITED_SCOPE_KEY] = nil if scope.nil?
+          Thread.current.thread_variable_set(THREAD_ACTIVE_SCOPE_KEY, live_scope(scope))
         end
       end
 
@@ -145,12 +150,14 @@ module Cronitor
 
         return yield(previous || global) if child.nil?
 
+        tracking = !USE_FIBER_STORAGE && acquire_fiber_switch_tracking
         self.isolated = child
         begin
           yield child
         ensure
           child.close!
           self.isolated = previous
+          release_fiber_switch_tracking if tracking
         end
       end
 
@@ -161,6 +168,60 @@ module Cronitor
       def reset!
         self.isolated = nil
         global.clear
+      end
+
+      private
+
+      def live_scope(scope)
+        live = scope
+        live = live.parent while live && live.closed?
+        live
+      end
+
+      def resolve_fiber_scope
+        raw_own = Thread.current[ISOLATED_SCOPE_KEY]
+        own = live_scope(raw_own)
+        Thread.current[ISOLATED_SCOPE_KEY] = own unless own.equal?(raw_own)
+        return own unless own.nil?
+
+        raw_inherited = Thread.current[INHERITED_SCOPE_KEY]
+        inherited = live_scope(raw_inherited)
+        Thread.current[INHERITED_SCOPE_KEY] = inherited unless inherited.equal?(raw_inherited)
+        inherited
+      end
+
+      def acquire_fiber_switch_tracking
+        @fiber_switch_mutex.synchronize do
+          @fiber_switch_depth += 1
+          if @fiber_switch_depth == 1
+            @fiber_switch_tp ||= TracePoint.new(:fiber_switch) do
+              handle_fiber_switch(caller_locations(1, 1).empty?)
+            end
+            @fiber_switch_tp.enable unless @fiber_switch_tp.enabled?
+          end
+        end
+        true
+      rescue ThreadError
+        false
+      end
+
+      def release_fiber_switch_tracking
+        @fiber_switch_mutex.synchronize do
+          @fiber_switch_depth -= 1 if @fiber_switch_depth > 0
+          @fiber_switch_tp.disable if @fiber_switch_depth == 0 && @fiber_switch_tp && @fiber_switch_tp.enabled?
+        end
+      rescue ThreadError
+        nil
+      end
+
+      def handle_fiber_switch(brand_new)
+        if brand_new && Thread.current[ISOLATED_SCOPE_KEY].nil? && Thread.current[INHERITED_SCOPE_KEY].nil?
+          caller_scope = live_scope(Thread.current.thread_variable_get(THREAD_ACTIVE_SCOPE_KEY))
+          Thread.current[INHERITED_SCOPE_KEY] = caller_scope unless caller_scope.nil?
+        end
+        Thread.current.thread_variable_set(THREAD_ACTIVE_SCOPE_KEY, resolve_fiber_scope)
+      rescue StandardError
+        nil
       end
     end
 

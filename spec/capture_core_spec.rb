@@ -122,6 +122,38 @@ RSpec.describe 'Cronitor core error capture' do
       expect(event).not_to have_key('user')
       expect(event['tags']).not_to have_key('request_id')
     end
+
+    it 'isolates interleaved fibers on the same thread on Ruby < 3.2' do
+      skip 'Fiber storage handles fiber isolation on Ruby >= 3.2' if Cronitor::Scope::USE_FIBER_STORAGE
+
+      make_request = lambda do |name|
+        Fiber.new do
+          Cronitor.with_scope do
+            Cronitor.set_user(id: name)
+            Cronitor.set_tag(:request, name)
+            Fiber.yield
+            Cronitor.capture_message("done #{name}")
+          end
+        end
+      end
+
+      fiber_a = make_request.call('A')
+      fiber_b = make_request.call('B')
+      fiber_a.resume
+      fiber_b.resume
+      fiber_a.resume
+      fiber_b.resume
+      Cronitor.capture_message('after both')
+
+      expect(captured_events.length).to eq(3)
+      event_a, event_b, event_after = captured_events
+      expect(event_a['user']).to eq('id' => 'A')
+      expect(event_a['tags']['request']).to eq('A')
+      expect(event_b['user']).to eq('id' => 'B')
+      expect(event_b['tags']['request']).to eq('B')
+      expect(event_after).not_to have_key('user')
+      expect(event_after['tags']).not_to have_key('request')
+    end
   end
 
   describe 'frame shaping' do
@@ -254,6 +286,30 @@ RSpec.describe 'Cronitor core error capture' do
         second = e
       end
       expect(second).to be_a(KeyError)
+    end
+
+    it 'keeps raised exceptions marshalable with undumpable locals and adds no Cronitor ivars' do
+      rescued = nil
+      begin
+        callback = -> { :ok }
+        lock = Mutex.new
+        grouped = Hash.new { |h, k| h[k] = [] }
+        grouped[:a] << 1
+        raise ArgumentError, 'marshalable'
+      rescue ArgumentError => e
+        rescued = e
+      end
+
+      expect(rescued.instance_variables).to be_empty
+      copy = Marshal.load(Marshal.dump(rescued))
+      expect(copy).to be_an(ArgumentError)
+      expect(copy.message).to eq('marshalable')
+
+      Cronitor.capture_exception(rescued)
+      expect(rescued.instance_variables).to be_empty
+      expect(captured_events.length).to eq(1)
+      vars = captured_events.first['exception']['values'].last['stacktrace']['frames'].last['vars']
+      expect(vars).to include('callback', 'lock', 'grouped')
     end
   end
 
