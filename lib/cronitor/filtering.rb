@@ -336,20 +336,16 @@ module Cronitor
           else
             filter_inspected_object(value, param_filter: param_filter || rails_parameter_filter)
           end
-        when Set
-          if Set.instance_method(:to_a).owner == Set
-            filter_context_value(Set.instance_method(:to_a).bind(value).call, use_rails_filter: use_rails_filter,
-                                                                              depth: depth + 1, seen: seen,
-                                                                              param_filter: param_filter)
-          else
-            filter_inspected_object(value, param_filter: param_filter || rails_parameter_filter)
-          end
         when Time
           value.respond_to?(:iso8601) ? value.iso8601 : value.to_s
         when URI::Generic
           filter_url(value.to_s)
         else
-          if active_job_object?(value)
+          if defined?(::Set) && value.is_a?(Set) && Set.instance_method(:to_a).owner == Set
+            filter_context_value(Set.instance_method(:to_a).bind(value).call, use_rails_filter: use_rails_filter,
+                                                                              depth: depth + 1, seen: seen,
+                                                                              param_filter: param_filter)
+          elsif active_job_object?(value)
             summarize_active_job(value, param_filter: param_filter)
           elsif defined?(::Date) && value.is_a?(::Date)
             value.respond_to?(:iso8601) ? value.iso8601 : value.to_s
