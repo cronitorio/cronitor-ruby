@@ -13,6 +13,7 @@ require 'cronitor/error'
 require 'cronitor/version'
 require 'cronitor/scope'
 require 'cronitor/local_variables'
+require 'cronitor/filtering'
 require 'cronitor/breadcrumbs'
 require 'cronitor/ingest'
 require 'cronitor/capture'
@@ -226,3 +227,8 @@ Cronitor::Ingest.register_atexit
 Cronitor::Capture.register_atexit
 
 Cronitor.read_config(Cronitor.config) unless Cronitor.config.nil?
+
+require 'cronitor/rack' if defined?(::Rack)
+require 'cronitor/rails' if defined?(::Rails::Railtie)
+require 'cronitor/sidekiq' if defined?(::Sidekiq)
+require 'cronitor/rake' if defined?(::Rake::Application)

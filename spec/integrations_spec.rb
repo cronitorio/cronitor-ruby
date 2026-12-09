@@ -1,0 +1,534 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'rack'
+require 'rake'
+require 'stringio'
+require 'cronitor/rack'
+require 'cronitor/rake'
+require 'cronitor/sidekiq'
+require 'cronitor/active_job'
+require 'cronitor/rails'
+
+RSpec.describe 'Cronitor framework integrations' do
+  let(:captured_events) { [] }
+  let(:flushed) { [] }
+  let(:stub_transport) do
+    events = captured_events
+    flush_calls = flushed
+    Class.new do
+      define_method(:submit_event) do |event|
+        events << event
+        true
+      end
+
+      define_method(:flush) do |timeout: 2.0|
+        flush_calls << timeout
+        true
+      end
+    end.new
+  end
+
+  around do |example|
+    saved = {
+      api_key: Cronitor.api_key,
+      ingest_key: Cronitor.ingest_key,
+      environment: Cronitor.environment,
+      capture_exceptions: Cronitor.capture_exceptions,
+      auto_discover_sidekiq: Cronitor.auto_discover_sidekiq,
+      send_default_pii: Cronitor.send_default_pii,
+      excluded_exceptions: Cronitor.excluded_exceptions.dup,
+      rails_error_subscriber: Cronitor.rails_error_subscriber,
+      logger: Cronitor.logger
+    }
+    previous_transport = Cronitor::Ingest.set_transport(stub_transport)
+    Cronitor::Scope.reset!
+    Cronitor::Sidekiq.reset_state_for_test!
+    Cronitor.logger = Logger.new(StringIO.new)
+    Cronitor.api_key = nil
+    Cronitor.ingest_key = 'ing_test_integrations'
+    Cronitor.capture_exceptions = true
+    Cronitor.auto_discover_sidekiq = true
+    Cronitor.send_default_pii = false
+    Cronitor.excluded_exceptions = Cronitor::DEFAULT_EXCLUDED_EXCEPTIONS.dup
+    Cronitor.rails_error_subscriber = true
+
+    example.run
+  ensure
+    Cronitor::Scope.reset!
+    Cronitor::Sidekiq.reset_state_for_test!
+    Cronitor::Ingest.set_transport(previous_transport)
+    saved.each { |k, v| Cronitor.public_send("#{k}=", v) }
+  end
+
+  describe 'Rack integration' do
+    it 'captures raised exceptions with request data, rewinds body, and strips PII by default' do
+      body_in_app = nil
+      inner_app = lambda do |env|
+        body_in_app = env['rack.input'].read
+        raise RuntimeError, 'checkout exploded'
+      end
+      app = Cronitor::Rack::CaptureExceptions.new(inner_app)
+
+      payload = JSON.generate(order_id: 42, password: 's3cr3t', card_number: '4111-1111-1111-1111')
+      env = Rack::MockRequest.env_for(
+        'https://shop.example.com/orders/42?page=2&api_key=sk_live_999',
+        method: 'POST',
+        input: payload,
+        'CONTENT_TYPE' => 'application/json',
+        'HTTP_AUTHORIZATION' => 'Bearer top-secret',
+        'HTTP_COOKIE' => 'session_id=abc123; theme=dark',
+        'HTTP_X_API_KEY' => 'key-123',
+        'HTTP_X_FORWARDED_FOR' => '203.0.113.5, 10.0.0.1',
+        'HTTP_X_REAL_IP' => '203.0.113.5',
+        'HTTP_X_REQUEST_ID' => 'req-777',
+        'REMOTE_ADDR' => '198.51.100.2'
+      )
+
+      expect { app.call(env) }.to raise_error(RuntimeError, 'checkout exploded')
+      expect(body_in_app).to eq(payload)
+      expect(captured_events.length).to eq(1)
+
+      event = captured_events.first
+      expect(event['transaction']).to eq('/orders/42')
+      expect(event['exception']['values'].last['mechanism']).to eq('type' => 'rack', 'handled' => false)
+      expect(event).not_to have_key('user')
+
+      req = event['request']
+      expect(req['url']).to eq('https://shop.example.com/orders/42')
+      expect(req['method']).to eq('POST')
+      expect(req['query_string']).to eq('page=2&api_key=[Filtered]')
+      expect(req['data']).to eq('order_id' => 42, 'password' => '[Filtered]', 'card_number' => '[Filtered]')
+      expect(req['env']).to eq('SERVER_NAME' => 'shop.example.com', 'SERVER_PORT' => '443')
+      expect(req).not_to have_key('cookies')
+
+      headers = req['headers']
+      expect(headers['Authorization']).to eq('[Filtered]')
+      expect(headers['Cookie']).to eq('[Filtered]')
+      expect(headers['X-Api-Key']).to eq('[Filtered]')
+      expect(headers['X-Request-Id']).to eq('req-777')
+      expect(headers).not_to have_key('X-Forwarded-For')
+      expect(headers).not_to have_key('X-Real-Ip')
+    end
+
+    it 'skips bodies larger than 10 KB and non-form/JSON content types' do
+      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise StandardError, 'boom' })
+
+      large_env = Rack::MockRequest.env_for(
+        '/upload',
+        method: 'POST',
+        input: JSON.generate(blob: 'x' * 12_000),
+        'CONTENT_TYPE' => 'application/json'
+      )
+      expect { app.call(large_env) }.to raise_error(StandardError, 'boom')
+      expect(captured_events.last['request']).not_to have_key('data')
+
+      binary_env = Rack::MockRequest.env_for(
+        '/raw',
+        method: 'POST',
+        input: 'hello',
+        'CONTENT_TYPE' => 'application/octet-stream'
+      )
+      expect { app.call(binary_env) }.to raise_error(StandardError, 'boom')
+      expect(captured_events.last['request']).not_to have_key('data')
+    end
+
+    it 'includes cookies and user.ip_address when send_default_pii is true without overwriting user ip' do
+      Cronitor.send_default_pii = true
+
+      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise StandardError, 'pii boom' })
+      env = Rack::MockRequest.env_for(
+        '/profile',
+        'HTTP_COOKIE' => 'theme=dark',
+        'HTTP_AUTHORIZATION' => 'Bearer secret',
+        'HTTP_X_FORWARDED_FOR' => '203.0.113.9, 10.0.0.1',
+        'REMOTE_ADDR' => '198.51.100.2'
+      )
+
+      expect { app.call(env) }.to raise_error(StandardError, 'pii boom')
+      event = captured_events.first
+      expect(event['user']).to eq('ip_address' => '203.0.113.9')
+      expect(event['request']['cookies']).to eq('theme' => 'dark')
+      expect(event['request']['headers']['Authorization']).to eq('[Filtered]')
+
+      explicit_ip_app = Cronitor::Rack::CaptureExceptions.new(lambda do |_e|
+        Cronitor.set_user(id: 'u1', ip_address: '1.1.1.1')
+        raise StandardError, 'explicit ip'
+      end)
+      expect { explicit_ip_app.call(env) }.to raise_error(StandardError, 'explicit ip')
+      expect(captured_events.last['user']).to eq('id' => 'u1', 'ip_address' => '1.1.1.1')
+    end
+
+    it 'captures Sinatra 5xx errors from sinatra.error with route pattern transaction and skips 4xx' do
+      sinatra_like_app = lambda do |env|
+        if env['PATH_INFO'].start_with?('/orders/')
+          env['sinatra.route'] = 'POST /orders/:id/charge'
+          env['sinatra.error'] = RuntimeError.new('charge failed')
+          [500, { 'Content-Type' => 'text/plain' }, ['error']]
+        else
+          env['sinatra.error'] = StandardError.new('not found')
+          [404, { 'Content-Type' => 'text/plain' }, ['not found']]
+        end
+      end
+
+      app = Cronitor::Rack::CaptureExceptions.new(sinatra_like_app)
+      request = Rack::MockRequest.new(app)
+      res_500 = request.post('/orders/99/charge')
+      expect(res_500.status).to eq(500)
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['transaction']).to eq('/orders/:id/charge')
+      expect(captured_events.first['exception']['values'].last['value']).to eq('charge failed')
+
+      res_404 = request.get('/does-not-exist')
+      expect(res_404.status).to eq(404)
+      expect(captured_events.length).to eq(1)
+    end
+  end
+
+  describe 'Sidekiq integration' do
+    let(:middleware) { Cronitor::Sidekiq::ServerMiddleware.new }
+    let(:job_payload) do
+      {
+        'class' => 'BillingWorker',
+        'queue' => 'critical',
+        'args' => [42, { 'token' => 'secret-tok', 'note' => 'a' * 600 }],
+        'jid' => 'jid_123456',
+        'retry' => true,
+        'retry_count' => 1,
+        'error_class' => 'Timeout::Error',
+        'created_at' => 1_725_992_760.5,
+        'enqueued_at' => 1_725_992_761.0
+      }
+    end
+
+    it 'does not define Sidekiq::Cronitor' do
+      expect(defined?(::Sidekiq::Cronitor)).to be_nil
+    end
+
+    it 'captures exceptions with ingest_key only (no api_key) and filters/truncates args' do
+      expect do
+        middleware.call(nil, job_payload, 'critical') { raise RuntimeError, 'stripe down' }
+      end.to raise_error(RuntimeError, 'stripe down')
+
+      expect(captured_events.length).to eq(1)
+      event = captured_events.first
+      expect(event['transaction']).to eq('Sidekiq/BillingWorker')
+      expect(event['exception']['values'].last['mechanism']).to eq('type' => 'sidekiq', 'handled' => false)
+      expect(event['tags']).to include('jid' => 'jid_123456', 'queue' => 'critical')
+      expect(event['tags']).not_to have_key('cronitor.monitor')
+      expect(event['tags']).not_to have_key('cronitor.series')
+
+      ctx = event['contexts']['sidekiq']
+      expect(ctx['class']).to eq('BillingWorker')
+      expect(ctx['jid']).to eq('jid_123456')
+      expect(ctx['queue']).to eq('critical')
+      expect(ctx['retry']).to be(true)
+      expect(ctx['retry_count']).to eq(1)
+      expect(ctx['error_class']).to eq('Timeout::Error')
+      expect(ctx['args'][0]).to eq(42)
+      expect(ctx['args'][1]['token']).to eq('[Filtered]')
+      expect(ctx['args'][1]['note'].length).to eq(Cronitor::Filtering::DEFAULT_MAX_STRING_LENGTH)
+    end
+
+    it 'captures errors for cronitor_disabled jobs and uses wrapped ActiveJob class name' do
+      Cronitor.api_key = 'api_key_123'
+      ping_calls = []
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
+
+      disabled_payload = job_payload.merge(
+        'class' => 'ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper',
+        'wrapped' => 'SendReceiptJob',
+        'cronitor_disabled' => true
+      )
+
+      expect do
+        middleware.call(nil, disabled_payload, 'mailers') { raise StandardError, 'smtp error' }
+      end.to raise_error(StandardError, 'smtp error')
+
+      expect(ping_calls).to be_empty
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['transaction']).to eq('Sidekiq/SendReceiptJob')
+      expect(captured_events.first['tags']).not_to have_key('cronitor.monitor')
+    end
+
+    it 'sends run/complete/fail pings and links monitor/series tags when monitored' do
+      Cronitor.api_key = 'api_key_123'
+      ping_calls = []
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) do |monitor, params|
+        ping_calls << [monitor.key, params]
+        true
+      end
+
+      monitored_payload = job_payload.merge('cronitor_key' => 'billing-sync')
+      result = middleware.call(nil, monitored_payload, 'critical') { :ok }
+      expect(result).to eq(:ok)
+      expect(ping_calls.map { |k, p| [k, p[:state]] }).to eq([%w[billing-sync run], %w[billing-sync complete]])
+      expect(ping_calls[0][1][:series]).not_to be_nil
+      expect(ping_calls[0][1][:series]).to eq(ping_calls[1][1][:series])
+
+      ping_calls.clear
+      expect do
+        middleware.call(nil, monitored_payload, 'critical') { raise RuntimeError, 'card failed' }
+      end.to raise_error(RuntimeError, 'card failed')
+
+      expect(ping_calls.map { |k, p| [k, p[:state]] }).to eq([%w[billing-sync run], %w[billing-sync fail]])
+      fail_series = ping_calls.last[1][:series]
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['tags']).to include(
+        'cronitor.monitor' => 'billing-sync',
+        'cronitor.series' => fail_series.to_s,
+        'jid' => 'jid_123456',
+        'queue' => 'critical'
+      )
+    end
+
+    it 'respects cronitor_enabled, deprecated cronitor hash, and auto_discover_sidekiq' do
+      Cronitor.api_key = 'api_key_123'
+      Cronitor.auto_discover_sidekiq = false
+
+      expect(middleware.send(:should_ping?, job_payload)).to be(false)
+      expect(middleware.send(:should_ping?, job_payload.merge('cronitor_enabled' => true))).to be(true)
+
+      Cronitor.auto_discover_sidekiq = true
+      deprecated = job_payload.merge('cronitor' => { 'key' => 'legacy-key', 'disabled' => true })
+      expect(middleware.send(:job_key, deprecated)).to eq('legacy-key')
+      expect(middleware.send(:should_ping?, deprecated)).to be(false)
+      expect(middleware.send(:should_ping?, deprecated.merge('cronitor_disabled' => false))).to be(true)
+    end
+
+    it 'auto-registers middleware without duplicating and respects auto_enable = false' do
+      chain = Class.new do
+        attr_reader :entries
+
+        def initialize
+          @entries = []
+        end
+
+        def exists?(klass)
+          @entries.include?(klass)
+        end
+
+        def add(klass)
+          @entries.delete(klass)
+          @entries << klass
+        end
+
+        def remove(klass)
+          @entries.delete(klass)
+        end
+      end.new
+
+      fake_config = double('SidekiqConfig')
+      allow(fake_config).to receive(:server_middleware).and_yield(chain)
+      fake_sidekiq = Module.new
+      fake_sidekiq.define_singleton_method(:configure_server) { |&blk| blk.call(fake_config) }
+      stub_const('Sidekiq', fake_sidekiq)
+
+      Cronitor::Sidekiq.install!
+      Cronitor::Sidekiq.install!
+      chain.add(Cronitor::Sidekiq::ServerMiddleware)
+      expect(chain.entries).to eq([Cronitor::Sidekiq::ServerMiddleware])
+
+      Cronitor::Sidekiq.auto_enable = false
+      expect(chain.entries).to be_empty
+
+      Cronitor::Sidekiq.install!
+      expect(chain.entries).to be_empty
+    end
+  end
+
+  describe 'ActiveJob integration and Cronitor::ActiveJob concern' do
+    let(:base_job_class) do
+      Class.new do
+        def self.around_perform(method_name)
+          @around_callbacks ||= []
+          @around_callbacks << method_name
+        end
+
+        def self.around_callbacks
+          @around_callbacks ||= []
+        end
+
+        attr_reader :job_id, :provider_job_id, :queue_name, :executions, :enqueued_at, :arguments
+
+        def initialize(*args, job_id: 'aj_1', provider_job_id: 'prov_1', queue_name: 'default', executions: 1)
+          @arguments = args
+          @job_id = job_id
+          @provider_job_id = provider_job_id
+          @queue_name = queue_name
+          @executions = executions
+          @enqueued_at = '2026-12-09T10:00:00Z'
+        end
+
+        def perform_now
+          callbacks = self.class.around_callbacks
+          runner = -> { perform(*arguments) }
+          callbacks.reverse.each do |cb|
+            inner = runner
+            runner = -> { send(cb, &inner) }
+          end
+          runner.call
+        end
+      end
+    end
+
+    it 'matches cronitor_activejob concern behavior for pings, custom key, disabled flag, and monitor/series tags' do
+      Cronitor.api_key = 'api_key_123'
+      ping_calls = []
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) do |monitor, params|
+        ping_calls << [monitor.key, params]
+        true
+      end
+
+      Cronitor::ActiveJob.install!(base_job_class)
+
+      monitored_job = Class.new(base_job_class) do
+        def self.name
+          'InvoiceJob'
+        end
+
+        include Cronitor::ActiveJob
+        cronitor_key 'invoice-job'
+
+        def perform(should_fail, _payload)
+          raise RuntimeError, 'invoice failed' if should_fail
+
+          :sent
+        end
+      end
+
+      expect(monitored_job.cronitor_job_key).to eq('invoice-job')
+      expect(monitored_job.cronitor_disabled?).to be(false)
+
+      expect(monitored_job.new(false, { 'password' => 'secret' }).perform_now).to eq(:sent)
+      expect(ping_calls.map { |k, p| [k, p[:state]] }).to eq([%w[invoice-job run], %w[invoice-job complete]])
+
+      ping_calls.clear
+      expect do
+        monitored_job.new(true, { 'password' => 'secret' }).perform_now
+      end.to raise_error(RuntimeError, 'invoice failed')
+
+      expect(ping_calls.map { |k, p| [k, p[:state]] }).to eq([%w[invoice-job run], %w[invoice-job fail]])
+      expect(captured_events.length).to eq(1)
+      event = captured_events.first
+      expect(event['transaction']).to eq('InvoiceJob')
+      expect(event['tags']).to include('cronitor.monitor' => 'invoice-job', 'job_id' => 'aj_1', 'queue' => 'default')
+      expect(event['tags']['cronitor.series']).not_to be_nil
+      expect(event['contexts']['active_job']['arguments'].last).to include('[Filtered]')
+      expect(event['contexts']['active_job']['arguments'].last).not_to include('secret')
+
+      disabled_job = Class.new(base_job_class) do
+        def self.name
+          'DisabledJob'
+        end
+
+        include Cronitor::ActiveJob
+        cronitor_disabled true
+
+        def perform
+          raise StandardError, 'still captured'
+        end
+      end
+
+      ping_calls.clear
+      expect { disabled_job.new.perform_now }.to raise_error(StandardError, 'still captured')
+      expect(ping_calls).to be_empty
+      expect(captured_events.length).to eq(2)
+      expect(captured_events.last['exception']['values'].last['mechanism']).to eq(
+        'type' => 'active_job',
+        'handled' => false
+      )
+      expect(captured_events.last['tags']).not_to have_key('cronitor.monitor')
+    end
+
+    it 'skips duplicate capture when running inside Cronitor::Sidekiq' do
+      Cronitor::ActiveJob.install!(base_job_class)
+
+      plain_job = Class.new(base_job_class) do
+        def self.name
+          'SyncInventoryJob'
+        end
+
+        def perform
+          raise RuntimeError, 'inventory boom'
+        end
+      end
+
+      middleware = Cronitor::Sidekiq::ServerMiddleware.new
+      payload = {
+        'class' => 'ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper',
+        'wrapped' => 'SyncInventoryJob',
+        'jid' => 'jid_aj_1',
+        'queue' => 'default',
+        'args' => []
+      }
+
+      expect do
+        middleware.call(nil, payload, 'default') { plain_job.new.perform_now }
+      end.to raise_error(RuntimeError, 'inventory boom')
+
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['transaction']).to eq('Sidekiq/SyncInventoryJob')
+      expect(captured_events.first['exception']['values'].last['mechanism']).to eq(
+        'type' => 'sidekiq',
+        'handled' => false
+      )
+    end
+  end
+
+  describe 'Rake integration' do
+    it 'captures task exceptions with rake mechanism, flushes, and avoids at_exit double capture' do
+      app = Rake::Application.new
+      allow(app).to receive(:top_level_tasks).and_return(['reports:daily'])
+      allow(app).to receive(:trace)
+
+      err = RuntimeError.new('rake failed')
+      $stderr = StringIO.new
+      begin
+        app.display_error_message(err)
+      ensure
+        $stderr = STDERR
+      end
+
+      expect(captured_events.length).to eq(1)
+      event = captured_events.first
+      expect(event['transaction']).to eq('reports:daily')
+      expect(event['tags']).to include('rake_task' => 'reports:daily')
+      expect(event['exception']['values'].last['mechanism']).to eq('type' => 'rake', 'handled' => false)
+      expect(flushed).not_to be_empty
+
+      Cronitor::Capture.capture_atexit_exception(err)
+      expect(captured_events.length).to eq(1)
+    end
+  end
+
+  describe 'Rails ErrorSubscriber' do
+    it 'reports handled errors with severity and context, skips active_support noise, and respects opt-out' do
+      subscriber = Cronitor::Rails::ErrorSubscriber.new
+      err = StandardError.new('cache miss fallback')
+
+      subscriber.report(err, handled: true, severity: :warning, context: { order_id: 7, token: 'xyz' },
+                             source: 'billing')
+
+      expect(captured_events.length).to eq(1)
+      event = captured_events.first
+      expect(event['level']).to eq('warning')
+      expect(event['exception']['values'].last['mechanism']).to eq('type' => 'rails', 'handled' => true)
+      expect(event['contexts']['rails.error']).to eq('order_id' => 7, 'token' => '[Filtered]')
+
+      # Already captured exception is not double-captured
+      subscriber.report(err, handled: false, severity: :error, context: {})
+      expect(captured_events.length).to eq(1)
+
+      # Cache store .active_support noise is skipped
+      subscriber.report(StandardError.new('redis timeout'), handled: true, severity: :error, context: {},
+                                                            source: 'redis_cache_store.active_support')
+      expect(captured_events.length).to eq(1)
+
+      # Opt-out disables reporting
+      Cronitor.rails_error_subscriber = false
+      subscriber.report(StandardError.new('ignored'), handled: true, severity: :error, context: {})
+      expect(captured_events.length).to eq(1)
+    end
+  end
+end

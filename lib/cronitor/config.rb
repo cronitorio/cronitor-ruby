@@ -14,6 +14,23 @@ module Cronitor
   DEFAULT_MAX_BREADCRUMBS = 100
   DEFAULT_BREADCRUMBS_LOGGER = %i[logger http].freeze
   INTERNAL_LOG_GUARD_KEY = :__cronitor_internal_logging
+  DEFAULT_EXCLUDED_EXCEPTIONS = [
+    'AbstractController::ActionNotFound',
+    'ActionController::BadRequest',
+    'ActionController::InvalidAuthenticityToken',
+    'ActionController::InvalidCrossOriginRequest',
+    'ActionController::MethodNotAllowed',
+    'ActionController::NotImplemented',
+    'ActionController::ParameterMissing',
+    'ActionController::RoutingError',
+    'ActionController::TooManyRequests',
+    'ActionController::UnknownAction',
+    'ActionController::UnknownFormat',
+    'ActionController::UnknownHttpMethod',
+    'ActionDispatch::Http::MimeNegotiation::InvalidType',
+    'ActionDispatch::Http::Parameters::ParseError',
+    'ActiveRecord::RecordNotFound'
+  ].freeze
   REMOVED_ENV_VARS = {
     'CRONITOR_TELEMETRY_DOMAIN' =>
       'Set Cronitor.ingest_url or CRONITOR_INGEST_URL to the host for pings and error events ' \
@@ -25,7 +42,8 @@ module Cronitor
   class << self
     attr_accessor :api_key, :api_version, :environment, :logger, :config,
                   :auto_discover_sidekiq, :ingest_url, :release, :capture_exceptions
-    attr_reader :ingest_key, :include_local_variables, :project_root, :breadcrumbs_logger
+    attr_reader :ingest_key, :include_local_variables, :project_root, :breadcrumbs_logger,
+                :send_default_pii, :excluded_exceptions, :rails_error_subscriber
     attr_writer :timeout, :ingest_timeout, :max_breadcrumbs
 
     def configure(&block)
@@ -58,13 +76,50 @@ module Cronitor
     end
 
     def project_root=(value)
-      @project_root = if value.nil?
-                        nil
-                      else
-                        str = value.to_s
-                        str == File::SEPARATOR ? str : str.sub(%r{#{Regexp.escape(File::SEPARATOR)}+\z}, '')
-                      end
-      Capture.reset_release_cache! if defined?(Cronitor::Capture)
+      @project_root_explicit = true
+      assign_project_root(value)
+    end
+
+    def project_root_explicit?
+      @project_root_explicit == true
+    end
+
+    def default_project_root=(value)
+      return if project_root_explicit?
+
+      assign_project_root(value)
+    end
+
+    def send_default_pii=(value)
+      @send_default_pii = !!value
+    end
+
+    def rails_error_subscriber=(value)
+      @rails_error_subscriber = !!value
+    end
+
+    def excluded_exceptions=(value)
+      @excluded_exceptions = value.nil? ? [] : Array(value)
+    end
+
+    def excluded_exception?(exception, check_rails_status: false)
+      return false if exception.nil?
+
+      configured = excluded_exceptions
+      return false if configured.nil? || configured.empty?
+
+      return true if exception_matches_list?(exception, configured)
+
+      if check_rails_status && defined?(::ActionDispatch::ExceptionWrapper)
+        return false if exception_matches_list?(exception, DEFAULT_EXCLUDED_EXCEPTIONS)
+
+        status = rails_status_code_for(exception)
+        return status.is_a?(Integer) && status >= 400 && status < 500
+      end
+
+      false
+    rescue StandardError
+      false
     end
 
     def breadcrumbs_logger=(value)
@@ -101,6 +156,38 @@ module Cronitor
 
     private
 
+    def assign_project_root(value)
+      @project_root = if value.nil?
+                        nil
+                      else
+                        str = value.to_s
+                        str == File::SEPARATOR ? str : str.sub(%r{#{Regexp.escape(File::SEPARATOR)}+\z}, '')
+                      end
+      Capture.reset_release_cache! if defined?(Cronitor::Capture)
+    end
+
+    def exception_matches_list?(exception, list)
+      ancestor_names = nil
+      list.any? do |entry|
+        if entry.is_a?(Module)
+          exception.is_a?(entry)
+        else
+          target = entry.to_s
+          ancestor_names ||= exception.class.ancestors.map(&:name).compact
+          ancestor_names.include?(target)
+        end
+      end
+    end
+
+    def rails_status_code_for(exception)
+      name = exception.class.name
+      return nil if name.nil?
+
+      ::ActionDispatch::ExceptionWrapper.status_code_for_exception(name)
+    rescue StandardError
+      nil
+    end
+
     def positive_seconds(value, default)
       seconds = value.is_a?(Integer) ? value : Float(value)
       seconds.positive? && seconds.finite? ? seconds : default
@@ -120,10 +207,13 @@ module Cronitor
   self.ingest_url = ENV.fetch('CRONITOR_INGEST_URL', DEFAULT_INGEST_URL)
   self.release = ENV.fetch('CRONITOR_RELEASE', nil)
   self.capture_exceptions = true
-  self.project_root = Dir.pwd
+  self.default_project_root = Dir.pwd
   self.breadcrumbs_logger = DEFAULT_BREADCRUMBS_LOGGER.dup
   self.max_breadcrumbs = DEFAULT_MAX_BREADCRUMBS
   self.include_local_variables = true
+  self.send_default_pii = false
+  self.excluded_exceptions = DEFAULT_EXCLUDED_EXCEPTIONS.dup
+  self.rails_error_subscriber = true
   self.logger = Logger.new($stdout)
   logger.level = Logger::INFO
 

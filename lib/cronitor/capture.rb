@@ -231,8 +231,17 @@ module Cronitor
       def resolve_event_environment(env)
         non_empty(env) ||
           non_empty(Cronitor.environment) ||
+          rails_environment ||
           non_empty(ENV['RAILS_ENV']) ||
           non_empty(ENV['RACK_ENV'])
+      end
+
+      def rails_environment
+        return nil unless defined?(::Rails) && ::Rails.respond_to?(:env)
+
+        non_empty(::Rails.env)
+      rescue StandardError
+        nil
       end
 
       def resolve_event_release
