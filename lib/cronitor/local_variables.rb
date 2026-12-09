@@ -339,7 +339,7 @@ module Cronitor
         when Exception
           return detach_exception(value)
         else
-          if defined?(::Set) && value.is_a?(Set) && builtin_method?(value, :each, Set)
+          if defined?(::Set) && Set === value && builtin_method?(value, :each, Set)
             return DetachedValue.new('#<Set>') if depth >= MAX_DETACH_DEPTH
 
             return detach_set(value, depth)
@@ -374,8 +374,11 @@ module Cronitor
         false
       end
 
+      STRING_SLICE = String.instance_method(:[])
+      STRING_ENCODING = String.instance_method(:encoding)
+
       def detached_text(text)
-        String.new(text[0, MAX_INSPECT_STRING_LENGTH], encoding: text.encoding)
+        String.new(STRING_SLICE.bind(text).call(0, MAX_INSPECT_STRING_LENGTH), encoding: STRING_ENCODING.bind(text).call)
       end
 
       def detach_array(value, depth)
@@ -468,8 +471,8 @@ module Cronitor
       end
 
       def primitive?(value)
-        value.nil? || value == true || value == false || value.instance_of?(Integer) || value.instance_of?(Float) ||
-          value.instance_of?(Symbol) || value.instance_of?(String)
+        NilClass === value || TrueClass === value || FalseClass === value || Integer === value || Float === value ||
+          Symbol === value || String === value
       end
 
       def format_detached(value)
@@ -508,17 +511,14 @@ module Cronitor
         entry = readable_core_inspects.find { |k, _o, _m| klass <= k }
         return nil unless direct || entry
 
-        text = if entry
-                 owner = entry[1]
-                 return nil unless klass.instance_method(:inspect).owner == owner
+        owner = entry ? entry[1] : klass
+        return nil unless klass.instance_method(:inspect).owner == owner
 
-                 entry[2].bind(value).call
-               else
-                 value.inspect
-               end
+        inspect_method = entry ? entry[2] : klass.instance_method(:inspect)
+        text = inspect_method.bind(value).call
         return nil unless text.instance_of?(String)
 
-        DetachedValue.new(String.new(text[0, MAX_INSPECT_STRING_LENGTH], encoding: text.encoding))
+        DetachedValue.new(String.new(STRING_SLICE.bind(text).call(0, MAX_INSPECT_STRING_LENGTH), encoding: STRING_ENCODING.bind(text).call))
       end
 
       def placeholder_for(value)
