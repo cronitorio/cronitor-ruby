@@ -20,7 +20,7 @@ module Cronitor
 
       target.prepend(Instrumentation)
     rescue StandardError => e
-      Cronitor.logger&.warn("Cronitor could not install ActiveJob integration: #{e}")
+      Cronitor.log_internal(:warn, "Cronitor could not install ActiveJob integration: #{e}")
     end
 
     def self.skip_capture_for_sidekiq?(job)
@@ -121,7 +121,7 @@ module Cronitor
             tags = Cronitor::ActiveJob.build_tags(self)
             scope.set_tags(tags) unless tags.empty?
           rescue StandardError => e
-            Cronitor.logger&.warn("Cronitor could not prepare ActiveJob scope: #{e}")
+            Cronitor.log_internal(:warn, "Cronitor could not prepare ActiveJob scope: #{e}")
           end
 
           begin
@@ -143,7 +143,7 @@ module Cronitor
 
       Capture._capture_exception(exception, mechanism: 'active_job', handled: false)
     rescue StandardError => e
-      Cronitor.logger&.warn("Cronitor could not capture ActiveJob exception: #{e}")
+      Cronitor.log_internal(:warn, "Cronitor could not capture ActiveJob exception: #{e}")
       nil
     end
 

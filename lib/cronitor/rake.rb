@@ -40,7 +40,7 @@ module Cronitor
           ::Rake::Task.prepend(TaskPatch)
         end
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not install Rake integration: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not install Rake integration: #{e}")
       end
 
       def capture_exception(exception, application = nil)
@@ -61,7 +61,7 @@ module Cronitor
         Cronitor.flush(timeout: Ingest::ATEXIT_FLUSH_TIMEOUT) if event_id
         event_id
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not capture Rake exception: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not capture Rake exception: #{e}")
         nil
       end
 

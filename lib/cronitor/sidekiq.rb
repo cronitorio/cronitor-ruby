@@ -46,7 +46,7 @@ module Cronitor
           end
         end
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not register Sidekiq server middleware: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not register Sidekiq server middleware: #{e}")
       end
 
       def uninstall!
@@ -60,7 +60,7 @@ module Cronitor
         end
         @auto_installed = false
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not unregister Sidekiq server middleware: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not unregister Sidekiq server middleware: #{e}")
       end
 
       def middleware_registered?
@@ -141,7 +141,7 @@ module Cronitor
         tags['queue'] = queue_name unless queue_name.nil? || queue_name.to_s.empty?
         scope.set_tags(tags) unless tags.empty?
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not prepare Sidekiq scope: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not prepare Sidekiq scope: #{e}")
       end
 
       def build_context(job_payload, queue)
