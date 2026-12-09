@@ -330,9 +330,9 @@ module Cronitor
         when Symbol
           value.to_s
         when Struct
-          if Struct.instance_method(:each_pair).owner == Struct
+          if builtin_methods?(value, Struct, :inspect, :each_pair) && (next_seen = mark_seen(value, seen))
             filter_context_value(struct_to_hash(value), use_rails_filter: use_rails_filter, depth: depth + 1,
-                                                         seen: seen, param_filter: param_filter)
+                                                         seen: next_seen, param_filter: param_filter)
           else
             filter_inspected_object(value, param_filter: param_filter || rails_parameter_filter)
           end
@@ -341,9 +341,10 @@ module Cronitor
         when URI::Generic
           filter_url(value.to_s)
         else
-          if defined?(::Set) && value.is_a?(Set) && Set.instance_method(:to_a).owner == Set
+          if defined?(::Set) && value.is_a?(Set) && builtin_methods?(value, Set, :inspect, :to_a, :each) &&
+             (next_seen = mark_seen(value, seen))
             filter_context_value(Set.instance_method(:to_a).bind(value).call, use_rails_filter: use_rails_filter,
-                                                                              depth: depth + 1, seen: seen,
+                                                                              depth: depth + 1, seen: next_seen,
                                                                               param_filter: param_filter)
           elsif active_job_object?(value)
             summarize_active_job(value, param_filter: param_filter)
@@ -433,6 +434,22 @@ module Cronitor
         h.is_a?(Hash) ? h : nil
       rescue StandardError
         nil
+      end
+
+      def builtin_methods?(value, owner, *names)
+        klass = value.class
+        names.all? { |name| klass.instance_method(name).owner == owner }
+      rescue StandardError
+        false
+      end
+
+      def mark_seen(value, seen)
+        seen ||= {}.compare_by_identity
+        return nil if seen[value]
+
+        next_seen = seen.dup
+        next_seen[value] = true
+        next_seen
       end
 
       def struct_to_hash(value)
