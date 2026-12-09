@@ -7,7 +7,6 @@ module Cronitor
     MAX_DETACH_DEPTH = 3
     MAX_DETACH_ITEMS = 10
     MAX_DETACH_NODES = 300
-    DETACH_NODES_PER_VAR = 40
     MAX_VALUE_LENGTH = 256
     MAX_INSPECT_STRING_LENGTH = 4096
     FILTERED = '[Filtered]'
@@ -264,9 +263,8 @@ module Cronitor
         binding_obj = safe_binding(tp)
         return if binding_obj.nil?
 
-        @detach_nodes_used = 0
-        @detach_var_limit = MAX_DETACH_NODES
-        raw = collect_raw_vars(binding_obj)
+        budget = [0, MAX_DETACH_NODES]
+        raw = collect_raw_vars(binding_obj, budget)
         entry = raw.empty? ? EMPTY_FORMATTED_ENTRY : [:raw, raw]
         with_mutex(@locals_mutex) { @locals_map[exc] = entry }
       rescue Exception # rubocop:disable Lint/RescueException
@@ -281,7 +279,7 @@ module Cronitor
         nil
       end
 
-      def collect_raw_vars(binding_obj)
+      def collect_raw_vars(binding_obj, budget)
         names = binding_obj.local_variables
         return {} unless names.is_a?(Array) && !names.empty?
 
@@ -293,10 +291,9 @@ module Cronitor
             vars[key] = FILTERED_SENTINEL
           else
             value = read_local(binding_obj, name)
-            remaining = MAX_DETACH_NODES - @detach_nodes_used
-            share = [DETACH_NODES_PER_VAR, remaining / (selected.size - idx)].max
-            @detach_var_limit = @detach_nodes_used + share
-            vars[key] = detach_value(value)
+            remaining = MAX_DETACH_NODES - budget[0]
+            budget[1] = budget[0] + remaining / (selected.size - idx)
+            vars[key] = detach_value(value, 0, budget)
           end
         end
         vars
@@ -304,11 +301,12 @@ module Cronitor
         {}
       end
 
-      def detach_value(value, depth = 0)
-        used = @detach_nodes_used || 0
-        return DetachedValue.new('<truncated>') if used >= (@detach_var_limit || MAX_DETACH_NODES)
+      def detach_value(value, depth = 0, budget = nil)
+        if budget
+          return DetachedValue.new('<truncated>') if budget[0] >= budget[1]
 
-        @detach_nodes_used = used + 1
+          budget[0] += 1
+        end
 
         case value
         when NilClass
@@ -324,31 +322,31 @@ module Cronitor
           if value.instance_of?(Array) || builtin_method?(value, :to_ary, Array)
             return DetachedValue.new('[...]') if depth >= MAX_DETACH_DEPTH
 
-            return detach_array(value, depth)
+            return detach_array(value, depth, budget)
           end
         when Hash
           if value.instance_of?(Hash) || builtin_method?(value, :to_hash, Hash)
             return DetachedValue.new('{...}') if depth >= MAX_DETACH_DEPTH
 
-            return detach_hash(value, depth)
+            return detach_hash(value, depth, budget)
           end
         when Struct
-          return detach_struct(value, depth) if builtin_method?(value, :to_a, Struct)
+          return detach_struct(value, depth, budget) if builtin_method?(value, :to_a, Struct)
         when Range
-          return detach_range(value, depth) if builtin_method?(value, :begin, Range)
+          return detach_range(value, depth, budget) if builtin_method?(value, :begin, Range)
         when Exception
           return detach_exception(value)
         else
           if defined?(::Set) && Set === value && builtin_method?(value, :each, Set)
             return DetachedValue.new('#<Set>') if depth >= MAX_DETACH_DEPTH
 
-            return detach_set(value, depth)
+            return detach_set(value, depth, budget)
           end
 
           core = readable_core_value(value)
           return core if core
         end
-        detach_object(value, depth)
+        detach_object(value, depth, budget)
       rescue SignalException, SystemExit
         raise
       rescue Exception # rubocop:disable Lint/RescueException
@@ -381,43 +379,43 @@ module Cronitor
         String.new(STRING_SLICE.bind(text).call(0, MAX_INSPECT_STRING_LENGTH), encoding: STRING_ENCODING.bind(text).call)
       end
 
-      def detach_array(value, depth)
+      def detach_array(value, depth, budget)
         size = ARRAY_SIZE.bind(value).call
         copy = []
         ARRAY_EACH.bind(value).call do |item|
           break if copy.size >= MAX_DETACH_ITEMS
 
-          copy << detach_value(item, depth + 1)
+          copy << detach_value(item, depth + 1, budget)
         end
         copy << DetachedValue.new("\u2026(+#{size - MAX_DETACH_ITEMS} more)") if size > MAX_DETACH_ITEMS
         copy
       end
 
-      def detach_hash(value, depth)
+      def detach_hash(value, depth, budget)
         size = HASH_SIZE.bind(value).call
         copy = {}
         HASH_EACH.bind(value).call do |k, v|
           break if copy.size >= MAX_DETACH_ITEMS
 
-          key = detach_value(k, depth + 1)
+          key = detach_value(k, depth + 1, budget)
           key = format_detached(key) if key.is_a?(Array) || key.is_a?(Hash)
           unless key.instance_of?(String) || key.is_a?(Symbol) || key.is_a?(Numeric) || key.is_a?(DetachedValue)
             key = DetachedValue.new(placeholder_for(k))
           end
-          copy[key] = detach_value(v, depth + 1)
+          copy[key] = detach_value(v, depth + 1, budget)
         end
         copy[DetachedValue.new("\u2026(+#{size - MAX_DETACH_ITEMS} more)")] = nil if size > MAX_DETACH_ITEMS
         copy
       end
 
-      def detach_struct(value, depth)
+      def detach_struct(value, depth, budget)
         return DetachedValue.new('#<struct>') if depth >= MAX_DETACH_DEPTH
 
         name = value.class.name
         members = STRUCT_MEMBERS.bind(value).call
         values = STRUCT_TO_A.bind(value).call
         parts = members.first(MAX_DETACH_ITEMS).each_with_index.map do |member, idx|
-          "#{member}=#{format_detached(detach_value(values[idx], depth + 1))}"
+          "#{member}=#{format_detached(detach_value(values[idx], depth + 1, budget))}"
         end
         parts << "\u2026(+#{members.size - MAX_DETACH_ITEMS} more)" if members.size > MAX_DETACH_ITEMS
         DetachedValue.new("#<struct #{name}#{' ' unless parts.empty?}#{parts.join(', ')}>")
@@ -427,7 +425,7 @@ module Cronitor
         DetachedValue.new(placeholder_for(value))
       end
 
-      def detach_object(value, depth)
+      def detach_object(value, depth, budget)
         placeholder = DetachedValue.new(placeholder_for(value))
         return placeholder if depth >= MAX_DETACH_DEPTH
 
@@ -435,7 +433,7 @@ module Cronitor
         return placeholder if ivars.empty?
 
         parts = ivars.first(MAX_DETACH_ITEMS).map do |ivar|
-          "#{ivar}=#{format_detached(detach_value(KERNEL_IVAR_GET.bind(value).call(ivar), depth + 1))}"
+          "#{ivar}=#{format_detached(detach_value(KERNEL_IVAR_GET.bind(value).call(ivar), depth + 1, budget))}"
         end
         parts << "\u2026(+#{ivars.size - MAX_DETACH_ITEMS} more)" if ivars.size > MAX_DETACH_ITEMS
         DetachedValue.new("#{placeholder_for(value)[0..-2]} #{parts.join(', ')}>")
@@ -449,25 +447,25 @@ module Cronitor
         @set_size ||= Set.instance_method(:size)
       end
 
-      def detach_set(value, depth)
+      def detach_set(value, depth, budget)
         items = []
         set_each.bind(value).call do |item|
           break if items.size >= MAX_DETACH_ITEMS
 
-          items << format_detached(detach_value(item, depth + 1))
+          items << format_detached(detach_value(item, depth + 1, budget))
         end
         size = set_size.bind(value).call
         items << "\u2026(+#{size - MAX_DETACH_ITEMS} more)" if size > MAX_DETACH_ITEMS
         DetachedValue.new("Set[#{items.join(', ')}]")
       end
 
-      def detach_range(value, depth)
+      def detach_range(value, depth, budget)
         b = RANGE_BEGIN.bind(value).call
         e = RANGE_END.bind(value).call
         return DetachedValue.new(placeholder_for(value)) unless primitive?(b) && primitive?(e)
 
         excl = RANGE_EXCLUDE_END.bind(value).call
-        DetachedValue.new("#{format_detached(detach_value(b, depth + 1))}#{excl ? '...' : '..'}#{format_detached(detach_value(e, depth + 1))}")
+        DetachedValue.new("#{format_detached(detach_value(b, depth + 1, budget))}#{excl ? '...' : '..'}#{format_detached(detach_value(e, depth + 1, budget))}")
       end
 
       def primitive?(value)
