@@ -6,6 +6,8 @@ module Cronitor
     MAX_VARS = 50
     MAX_DETACH_DEPTH = 3
     MAX_DETACH_ITEMS = 10
+    MAX_DETACH_NODES = 300
+    DETACH_BUDGET_KEY = :cronitor_detach_budget
     MAX_VALUE_LENGTH = 256
     MAX_INSPECT_STRING_LENGTH = 4096
     FILTERED = '[Filtered]'
@@ -262,6 +264,7 @@ module Cronitor
         binding_obj = safe_binding(tp)
         return if binding_obj.nil?
 
+        Thread.current[DETACH_BUDGET_KEY] = MAX_DETACH_NODES
         raw = collect_raw_vars(binding_obj)
         entry = raw.empty? ? EMPTY_FORMATTED_ENTRY : [:raw, raw]
         with_mutex(@locals_mutex) { @locals_map[exc] = entry }
@@ -297,40 +300,229 @@ module Cronitor
       end
 
       def detach_value(value, depth = 0)
+        budget = Thread.current[DETACH_BUDGET_KEY]
+        if budget
+          return DetachedValue.new('<truncated>') if budget <= 0
+
+          Thread.current[DETACH_BUDGET_KEY] = budget - 1
+        end
+
         case value
-        when nil, true, false
-          value
+        when NilClass
+          return value
+        when TrueClass, FalseClass
+          return value if value.instance_of?(TrueClass) || value.instance_of?(FalseClass)
         when Integer, Float, Symbol
           return value if value.instance_of?(Integer) || value.instance_of?(Float) || value.instance_of?(Symbol)
-
-          DetachedValue.new(placeholder_for(value))
         when String
-          if value.instance_of?(String) && value.length > MAX_INSPECT_STRING_LENGTH
-            prefix = value[0, MAX_INSPECT_STRING_LENGTH]
-            String.new(prefix, encoding: prefix.encoding)
-          else
-            value.instance_of?(String) ? value : DetachedValue.new(placeholder_for(value))
-          end
+          return detached_text(STRING_TO_STR.bind(value).call) if value.instance_of?(String) ||
+                                                                  builtin_method?(value, :to_str, String)
         when Array
-          return DetachedValue.new('[...]') if depth >= MAX_DETACH_DEPTH || !value.instance_of?(Array)
+          if value.instance_of?(Array) || builtin_method?(value, :to_ary, Array)
+            return DetachedValue.new('[...]') if depth >= MAX_DETACH_DEPTH
 
-          value.first(MAX_DETACH_ITEMS).map { |item| detach_value(item, depth + 1) }
-        when Hash
-          return DetachedValue.new('{...}') if depth >= MAX_DETACH_DEPTH || !value.instance_of?(Hash)
-
-          copy = {}
-          value.first(MAX_DETACH_ITEMS).each do |k, v|
-            key = detach_value(k, depth + 1)
-            copy[key] = detach_value(v, depth + 1) if key.instance_of?(String) || key.is_a?(Symbol) || key.is_a?(Numeric)
+            return detach_array(value, depth)
           end
-          copy
+        when Hash
+          if value.instance_of?(Hash) || builtin_method?(value, :to_hash, Hash)
+            return DetachedValue.new('{...}') if depth >= MAX_DETACH_DEPTH
+
+            return detach_hash(value, depth)
+          end
+        when Struct
+          return detach_struct(value, depth) if builtin_method?(value, :to_a, Struct)
+        when Range
+          return detach_range(value, depth) if builtin_method?(value, :begin, Range)
+        when Exception
+          return detach_exception(value)
         else
-          DetachedValue.new(placeholder_for(value))
+          if defined?(::Set) && value.is_a?(Set) && builtin_method?(value, :each, Set)
+            return DetachedValue.new('#<Set>') if depth >= MAX_DETACH_DEPTH
+
+            return detach_set(value, depth)
+          end
+
+          core = readable_core_value(value)
+          return core if core
         end
+        detach_object(value, depth)
       rescue SignalException, SystemExit
         raise
       rescue Exception # rubocop:disable Lint/RescueException
         DetachedValue.new('<unrepresentable>')
+      end
+
+      STRING_TO_STR = String.instance_method(:to_str)
+      ARRAY_EACH = Array.instance_method(:each)
+      ARRAY_SIZE = Array.instance_method(:size)
+      HASH_EACH = Hash.instance_method(:each)
+      HASH_SIZE = Hash.instance_method(:size)
+      STRUCT_TO_A = Struct.instance_method(:to_a)
+      STRUCT_MEMBERS = Struct.instance_method(:members)
+      EXCEPTION_TO_S = Exception.instance_method(:to_s)
+      RANGE_BEGIN = Range.instance_method(:begin)
+      RANGE_END = Range.instance_method(:end)
+      RANGE_EXCLUDE_END = Range.instance_method(:exclude_end?)
+      KERNEL_IVARS = Kernel.instance_method(:instance_variables)
+      KERNEL_IVAR_GET = Kernel.instance_method(:instance_variable_get)
+
+      def builtin_method?(value, name, owner)
+        value.class.instance_method(name).owner == owner
+      rescue StandardError
+        false
+      end
+
+      def detached_text(text)
+        String.new(text[0, MAX_INSPECT_STRING_LENGTH], encoding: text.encoding)
+      end
+
+      def detach_array(value, depth)
+        size = ARRAY_SIZE.bind(value).call
+        copy = []
+        ARRAY_EACH.bind(value).call do |item|
+          break if copy.size >= MAX_DETACH_ITEMS
+
+          copy << detach_value(item, depth + 1)
+        end
+        copy << DetachedValue.new("\u2026(+#{size - MAX_DETACH_ITEMS} more)") if size > MAX_DETACH_ITEMS
+        copy
+      end
+
+      def detach_hash(value, depth)
+        size = HASH_SIZE.bind(value).call
+        copy = {}
+        HASH_EACH.bind(value).call do |k, v|
+          break if copy.size >= MAX_DETACH_ITEMS
+
+          key = detach_value(k, depth + 1)
+          key = key.inspect if key.is_a?(Array) || key.is_a?(Hash)
+          unless key.instance_of?(String) || key.is_a?(Symbol) || key.is_a?(Numeric) || key.is_a?(DetachedValue)
+            key = DetachedValue.new(placeholder_for(k))
+          end
+          copy[key] = detach_value(v, depth + 1)
+        end
+        copy[DetachedValue.new("\u2026(+#{size - MAX_DETACH_ITEMS} more)")] = nil if size > MAX_DETACH_ITEMS
+        copy
+      end
+
+      def detach_struct(value, depth)
+        return DetachedValue.new('#<struct>') if depth >= MAX_DETACH_DEPTH
+
+        name = value.class.name
+        members = STRUCT_MEMBERS.bind(value).call
+        values = STRUCT_TO_A.bind(value).call
+        parts = members.first(MAX_DETACH_ITEMS).each_with_index.map do |member, idx|
+          "#{member}=#{format_detached(detach_value(values[idx], depth + 1))}"
+        end
+        parts << "\u2026(+#{members.size - MAX_DETACH_ITEMS} more)" if members.size > MAX_DETACH_ITEMS
+        DetachedValue.new("#<struct #{name}#{' ' unless parts.empty?}#{parts.join(', ')}>")
+      end
+
+      def detach_exception(value)
+        return DetachedValue.new(placeholder_for(value)) unless builtin_method?(value, :to_s, Exception)
+
+        message = EXCEPTION_TO_S.bind(value).call
+        name = value.class.name || 'Exception'
+        return DetachedValue.new("#<#{name}>") unless message.instance_of?(String) && !message.empty?
+
+        DetachedValue.new("#<#{name}: #{detached_text(message)}>")
+      end
+
+      def detach_object(value, depth)
+        placeholder = DetachedValue.new(placeholder_for(value))
+        return placeholder if depth >= MAX_DETACH_DEPTH
+
+        ivars = KERNEL_IVARS.bind(value).call
+        return placeholder if ivars.empty?
+
+        parts = ivars.first(MAX_DETACH_ITEMS).map do |ivar|
+          "#{ivar}=#{format_detached(detach_value(KERNEL_IVAR_GET.bind(value).call(ivar), depth + 1))}"
+        end
+        parts << "\u2026(+#{ivars.size - MAX_DETACH_ITEMS} more)" if ivars.size > MAX_DETACH_ITEMS
+        DetachedValue.new("#{placeholder_for(value)[0..-2]} #{parts.join(', ')}>")
+      end
+
+      def set_each
+        @set_each ||= Set.instance_method(:each)
+      end
+
+      def set_size
+        @set_size ||= Set.instance_method(:size)
+      end
+
+      def detach_set(value, depth)
+        items = []
+        set_each.bind(value).call do |item|
+          break if items.size >= MAX_DETACH_ITEMS
+
+          items << format_detached(detach_value(item, depth + 1))
+        end
+        size = set_size.bind(value).call
+        items << "\u2026(+#{size - MAX_DETACH_ITEMS} more)" if size > MAX_DETACH_ITEMS
+        DetachedValue.new("Set[#{items.join(', ')}]")
+      end
+
+      def detach_range(value, depth)
+        b = RANGE_BEGIN.bind(value).call
+        e = RANGE_END.bind(value).call
+        return DetachedValue.new(placeholder_for(value)) unless primitive?(b) && primitive?(e)
+
+        excl = RANGE_EXCLUDE_END.bind(value).call
+        DetachedValue.new("#{format_detached(detach_value(b, depth + 1))}#{excl ? '...' : '..'}#{format_detached(detach_value(e, depth + 1))}")
+      end
+
+      def primitive?(value)
+        value.nil? || value == true || value == false || value.instance_of?(Integer) || value.instance_of?(Float) ||
+          value.instance_of?(Symbol) || value.instance_of?(String)
+      end
+
+      def format_detached(value)
+        case value
+        when String
+          value.inspect
+        when Array
+          "[#{value.map { |item| format_detached(item) }.join(', ')}]"
+        when Hash
+          "{#{value.map { |k, v| v.nil? && k.is_a?(DetachedValue) && k.text.start_with?("\u2026") ? k.text : "#{format_detached(k)}=>#{format_detached(v)}" }.join(', ')}}"
+        when DetachedValue
+          value.text
+        else
+          value.inspect
+        end
+      end
+
+      def readable_core_inspects
+        @readable_core_inspects ||= begin
+          entries = []
+          [%w[BigDecimal BigDecimal], %w[Date Date], %w[DateTime DateTime], %w[Pathname Pathname],
+           %w[URI Generic]].each do |const_path, _owner_name|
+            next unless Object.const_defined?(const_path)
+
+            klass = Object.const_get(const_path)
+            owner = const_path == 'URI' ? URI::Generic : klass
+            entries << [klass, owner, owner.instance_method(:inspect)]
+          end
+          entries.freeze
+        end
+      end
+
+      def readable_core_value(value)
+        klass = value.class
+        direct = klass == Rational || klass == Complex || klass == Time
+        entry = readable_core_inspects.find { |k, _o, _m| klass <= k }
+        return nil unless direct || entry
+
+        text = if entry
+                 owner = entry[1]
+                 return nil unless klass.instance_method(:inspect).owner == owner
+
+                 entry[2].bind(value).call
+               else
+                 value.inspect
+               end
+        return nil unless text.instance_of?(String)
+
+        DetachedValue.new(String.new(text[0, MAX_INSPECT_STRING_LENGTH], encoding: text.encoding))
       end
 
       def placeholder_for(value)
