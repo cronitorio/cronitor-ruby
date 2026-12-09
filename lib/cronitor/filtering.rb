@@ -21,6 +21,7 @@ module Cronitor
     PARAMETERS_PREFIX_RE = /\bParameters:\s*/.freeze
     KV_KEY_PREFIX_RE =
       /(?:(["'])([A-Za-z0-9_.\-]+)\1(\s*(?:=>|:)\s*))|(?:(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*))|(?:(^|[\s{,(\[;<])([A-Za-z_][A-Za-z0-9_]*)(\s*(?:=>|:(?![:\/])|=(?![=>]))\s*))/.freeze
+    DEFAULT_INSPECT_IVARS_RE = /\A#<[^\s:]+:0x[0-9a-f]+\s@/i.freeze
     VALUE_DELIM_RE = /[\s,})\]>&;#]/.freeze
 
     class << self
@@ -335,7 +336,7 @@ module Cronitor
             summarize_active_job(value, param_filter: param_filter)
           elsif defined?(::Date) && value.is_a?(::Date)
             value.respond_to?(:iso8601) ? value.iso8601 : value.to_s
-          elsif (hash = parameters_to_hash(value))
+          elsif (hash = parameters_to_hash(value) || attributes_to_hash(value))
             filter_context_value(hash, use_rails_filter: true, depth: depth + 1,
                                        seen: seen, param_filter: param_filter)
           else
@@ -411,8 +412,20 @@ module Cronitor
         nil
       end
 
+      def attributes_to_hash(value)
+        return nil unless defined?(::ActiveModel::Model) && value.is_a?(::ActiveModel::Model)
+        return nil unless value.respond_to?(:attributes)
+
+        h = value.attributes
+        h.is_a?(Hash) ? h : nil
+      rescue StandardError
+        nil
+      end
+
       def filter_inspected_object(value, max_length: DEFAULT_MAX_STRING_LENGTH, param_filter: nil)
         inspected = safe_inspect(value)
+        return "#<#{value.class}>" if DEFAULT_INSPECT_IVARS_RE.match?(inspected)
+
         scrubbed = LocalVariables.scrub_secrets(inspected)
         scrubbed = scrub_kv_pairs(scrubbed, param_filter) if param_filter
         return FILTERED if sensitive_value?(scrubbed)
