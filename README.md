@@ -287,7 +287,7 @@ Cronitor.ingest_key = ENV['CRONITOR_INGEST_KEY']
 
 What the Railtie configures:
 - **Middleware**: wraps requests in `Cronitor.with_scope` after `ActionDispatch::RequestId` and intercepts rescued exceptions after `ActionDispatch::DebugExceptions` (also reading `env['action_dispatch.exception']`), capturing with mechanism `rails` and `transaction` set to `"Controller#action"`.
-- **4xx filtering**: skips exceptions mapped to 4xx responses (`ActionController::RoutingError`, `ActiveRecord::RecordNotFound`, etc.) via `Cronitor.excluded_exceptions` and `ActionDispatch::ExceptionWrapper.status_code_for_exception`. Customize `Cronitor.excluded_exceptions` to add or remove class names.
+- **4xx filtering**: `Cronitor::Railtie` appends `Cronitor::RAILS_DEFAULT_EXCLUDED_EXCEPTIONS` (`ActionController::RoutingError`, `ActiveRecord::RecordNotFound`, etc.) to `Cronitor.excluded_exceptions` unless it was assigned explicitly, and HTTP requests also skip exceptions whose `ActionDispatch::ExceptionWrapper.status_code_for_exception` (after unwrapping `ActionView::Template::Error`) is 4xx. Use `Cronitor.excluded_exceptions += [...]` or `.delete(...)` to customize without dropping the Rails defaults.
 - **Parameter filtering**: filters request query strings, request bodies, and ActiveJob arguments through `Rails.application.config.filter_parameters` (`ActiveSupport::ParameterFilter`) in addition to Cronitor's default denylist.
 - **Breadcrumbs**: subscribes to `ActiveSupport::Notifications` for `process_action.action_controller`, `sql.active_record` (SQL without binds, skipping `SCHEMA`), `perform.active_job`, and `render_template.action_view` (paths relative to `Rails.root`), capped by `Cronitor.max_breadcrumbs`.
 - **`Rails.error` subscriber (Rails 7.0+)**: enabled by default. Reports from `Rails.error.handle`, `Rails.error.record`, and `Rails.error.report` are captured with their `handled` flag, `severity` mapped to event `level`, and `context` attached as `contexts['rails.error']`. Cache-store noise (`*.active_support`) and exceptions already captured by middleware or ActiveJob are skipped. Set `Cronitor.rails_error_subscriber = false` to opt out.
@@ -532,7 +532,10 @@ Cronitor.include_local_variables = true # default true; captures filtered local 
 Cronitor.breadcrumbs_logger = [:logger, :http] # default [:logger, :http]; set [] to disable
 Cronitor.max_breadcrumbs = 100 # default 100
 Cronitor.send_default_pii = false # default false; omits cookies, client IPs, and user.ip_address
-Cronitor.excluded_exceptions = Cronitor::DEFAULT_EXCLUDED_EXCEPTIONS.dup # class names skipped by integrations
+# class names skipped by integrations; DEFAULT_EXCLUDED_EXCEPTIONS holds only Sidekiq control-flow exceptions
+# (in Rails, Cronitor::Railtie appends RAILS_DEFAULT_EXCLUDED_EXCEPTIONS unless excluded_exceptions= is set,
+# and HTTP requests also skip 4xx responses via ActionDispatch::ExceptionWrapper)
+Cronitor.excluded_exceptions += ['MyApp::NotFoundError']
 Cronitor.rails_error_subscriber = true # default true; set false to disable Rails.error subscription
 
 # seconds allowed for calls to the Cronitor REST API

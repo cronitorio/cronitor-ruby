@@ -168,11 +168,13 @@ module Cronitor
       attr_accessor :config
 
       def call(_worker, job_payload, queue)
-        return yield if step_aside?
+        return yield if subclass_in_chain?
 
+        legacy_present = legacy_middleware_in_chain?
         monitored = should_ping?(job_payload)
         series = monitored ? Time.now.to_f : nil
-        invoke_ping(job_payload: job_payload, state: 'run', series: series) if monitored
+        send_pings = monitored && !legacy_present
+        invoke_ping(job_payload: job_payload, state: 'run', series: series) if send_pings
 
         previous_active = Thread.current[ACTIVE_KEY]
         Thread.current[ACTIVE_KEY] = true
@@ -185,7 +187,7 @@ module Cronitor
             begin
               yield
             rescue StandardError => e
-              invoke_ping(job_payload: job_payload, state: 'fail', message: e.to_s, series: series) if monitored
+              invoke_ping(job_payload: job_payload, state: 'fail', message: e.to_s, series: series) if send_pings
               capture_error(job_payload, e)
               raise
             end
@@ -195,37 +197,47 @@ module Cronitor
           Thread.current[ACTIVE_KEY] = previous_active
         end
 
-        invoke_ping(job_payload: job_payload, state: 'complete', series: series) if monitored
+        invoke_ping(job_payload: job_payload, state: 'complete', series: series) if send_pings
         result
       end
 
       private
 
-      def step_aside?
-        chain = Cronitor::Sidekiq.live_server_middleware_chain(config)
-        return false unless chain && chain.respond_to?(:entries)
-
-        entries = chain.entries
-        return false unless entries.is_a?(Array)
-
-        legacy_class = defined?(::Sidekiq::Cronitor::ServerMiddleware) ? ::Sidekiq::Cronitor::ServerMiddleware : nil
-        legacy_is_distinct = legacy_class.is_a?(Class) && !(legacy_class <= ServerMiddleware)
-
-        entries.any? do |entry|
-          klass = entry.respond_to?(:klass) ? entry.klass : entry
-          next false unless klass.is_a?(Class)
-          next false if klass == self.class
-
-          if klass < ServerMiddleware
-            self.class == ServerMiddleware || klass < self.class
-          elsif legacy_is_distinct && klass <= legacy_class
-            true
-          else
-            klass.name == 'Sidekiq::Cronitor::ServerMiddleware'
-          end
+      def subclass_in_chain?
+        other_chain_classes.any? do |klass|
+          klass < ServerMiddleware && (self.class == ServerMiddleware || klass < self.class)
         end
       rescue StandardError
         false
+      end
+
+      def legacy_middleware_in_chain?
+        legacy_class = defined?(::Sidekiq::Cronitor::ServerMiddleware) ? ::Sidekiq::Cronitor::ServerMiddleware : nil
+        legacy_is_distinct = legacy_class.is_a?(Class) && !(legacy_class <= ServerMiddleware)
+
+        other_chain_classes.any? do |klass|
+          next false if klass <= ServerMiddleware
+
+          (legacy_is_distinct && klass <= legacy_class) || klass.name == 'Sidekiq::Cronitor::ServerMiddleware'
+        end
+      rescue StandardError
+        false
+      end
+
+      def other_chain_classes
+        chain = Cronitor::Sidekiq.live_server_middleware_chain(config)
+        return [] unless chain && chain.respond_to?(:entries)
+
+        entries = chain.entries
+        return [] unless entries.is_a?(Array)
+
+        entries.each_with_object([]) do |entry, result|
+          klass = entry.respond_to?(:klass) ? entry.klass : entry
+          next unless klass.is_a?(Class)
+          next if klass == self.class
+
+          result << klass
+        end
       end
 
       def invoke_ping(job_payload:, state:, message: nil, series: nil)

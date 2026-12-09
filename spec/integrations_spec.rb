@@ -378,7 +378,7 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(Cronitor::Sidekiq.auto_enable).to be(false)
     end
 
-    it 'steps aside when legacy Sidekiq::Cronitor::ServerMiddleware is present in the live chain' do
+    it 'suppresses only pings when legacy Sidekiq::Cronitor::ServerMiddleware is present, preserving scope and capture' do
       Cronitor.api_key = 'api_key_123'
       ping_calls = []
       allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
@@ -396,10 +396,55 @@ RSpec.describe 'Cronitor framework integrations' do
       fake_sidekiq.define_singleton_method(:default_configuration) { fake_cfg }
       stub_const('Sidekiq', fake_sidekiq)
 
-      result = middleware.call(nil, job_payload, 'critical') { :yielded }
+      # First job mutates scope; state must not leak to the next job
+      result = middleware.call(nil, job_payload.merge('cronitor_disabled' => true), 'critical') do
+        Cronitor.set_user(id: 'prev-user')
+        Cronitor.set_tag('tenant', 'prev-tenant')
+        Cronitor.add_breadcrumb('prev-crumb')
+        :yielded
+      end
       expect(result).to eq(:yielded)
       expect(ping_calls).to be_empty
-      expect(captured_events).to be_empty
+
+      # Disabled/unmonitored job still captures with sidekiq context and clean scope
+      expect do
+        middleware.call(nil, job_payload.merge('cronitor_disabled' => true), 'critical') do
+          raise RuntimeError, 'disabled boom'
+        end
+      end.to raise_error(RuntimeError, 'disabled boom')
+
+      expect(ping_calls).to be_empty
+      expect(captured_events.length).to eq(1)
+      disabled_event = captured_events.last
+      expect(disabled_event['transaction']).to eq('Sidekiq/BillingWorker')
+      expect(disabled_event['exception']['values'].last['mechanism']).to eq('type' => 'sidekiq', 'handled' => false)
+      expect(disabled_event['contexts']).to have_key('sidekiq')
+      expect(disabled_event['tags']).to include('jid' => 'jid_123456', 'queue' => 'critical')
+      expect(disabled_event).not_to have_key('user')
+      expect(disabled_event['tags']).not_to have_key('tenant')
+
+      # Monitored job where legacy 3.10.0 binds with nil series and calls capture_job_exception sends one event with series
+      expect do
+        middleware.call(nil, job_payload, 'critical') do
+          prev = Cronitor::Capture.bind_job('BillingWorker', nil, nil)
+          begin
+            raise RuntimeError, 'monitored boom'
+          rescue StandardError => e
+            Cronitor.capture_job_exception(e, 'BillingWorker', nil, nil, nil)
+            raise
+          ensure
+            Cronitor::Capture.unbind_job(prev)
+          end
+        end
+      end.to raise_error(RuntimeError, 'monitored boom')
+
+      expect(ping_calls).to be_empty
+      expect(captured_events.length).to eq(2)
+      monitored_event = captured_events.last
+      expect(monitored_event['transaction']).to eq('Sidekiq/BillingWorker')
+      expect(monitored_event['exception']['values'].last['mechanism']).to eq('type' => 'sidekiq', 'handled' => false)
+      expect(monitored_event['tags']).to include('cronitor.monitor' => 'BillingWorker', 'jid' => 'jid_123456')
+      expect(monitored_event['tags']['cronitor.series']).not_to be_nil
     end
 
     it 'steps aside for a subclass in the live chain and tolerates 3.10 ping overrides without series' do
@@ -680,10 +725,14 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(captured_events).to be_empty
     end
 
-    it 'excludes 4xx exceptions wrapped in a cause chain when ActionDispatch::ExceptionWrapper is loaded' do
+    it 'unwraps only Rails wrapper_exceptions for 4xx exclusion and keeps real 500s with 4xx causes' do
       not_found_cls = Class.new(StandardError)
+      gone_cls = Class.new(StandardError)
+      payment_failed_cls = Class.new(StandardError)
       template_err_cls = Class.new(StandardError)
       stub_const('ActiveRecord::RecordNotFound', not_found_cls)
+      stub_const('App::Gone', gone_cls)
+      stub_const('App::PaymentFailed', payment_failed_cls)
       stub_const('ActionView::Template::Error', template_err_cls)
 
       # Without ActionDispatch::ExceptionWrapper, RecordNotFound is not excluded by default
@@ -691,31 +740,72 @@ RSpec.describe 'Cronitor framework integrations' do
 
       wrapper = Module.new do
         def self.status_code_for_exception(name)
-          name == 'ActiveRecord::RecordNotFound' ? 404 : 500
+          return 404 if name == 'ActiveRecord::RecordNotFound'
+          return 410 if name == 'App::Gone'
+
+          500
         end
       end
       stub_const('ActionDispatch::ExceptionWrapper', wrapper)
 
-      wrapped = nil
-      begin
+      wrap_error = lambda do |cause_cls, outer_cls|
         begin
-          raise not_found_cls, 'missing user'
-        rescue StandardError
-          raise template_err_cls, 'template boom'
+          begin
+            raise cause_cls, 'inner'
+          rescue StandardError
+            raise outer_cls, 'outer'
+          end
+        rescue StandardError => e
+          e
         end
-      rescue StandardError => e
-        wrapped = e
       end
 
-      expect(Cronitor.excluded_exception?(wrapped, check_rails_status: true)).to be(true)
+      view_404 = wrap_error.call(not_found_cls, template_err_cls)
+      wrapped_gone = wrap_error.call(gone_cls, payment_failed_cls)
+      wrapped_notfound = wrap_error.call(not_found_cls, payment_failed_cls)
+
+      expect(Cronitor.excluded_exception?(view_404, check_rails_status: true)).to be(true)
+      expect(Cronitor.excluded_exception?(wrapped_gone, check_rails_status: true)).to be(false)
+      expect(Cronitor.excluded_exception?(wrapped_notfound, check_rails_status: true)).to be(false)
+
+      Cronitor.excluded_exceptions = Cronitor::DEFAULT_EXCLUDED_EXCEPTIONS + ['ActiveRecord::RecordNotFound']
+      expect(Cronitor.excluded_exception?(wrapped_notfound, check_rails_status: true)).to be(false)
+      expect(Cronitor.excluded_exception?(wrapped_notfound, check_rails_status: false)).to be(false)
+      expect(Cronitor.excluded_exception?(not_found_cls.new('missing'), check_rails_status: false)).to be(true)
 
       subscriber = Cronitor::Rails::ErrorSubscriber.new
-      subscriber.report(wrapped, handled: false, severity: :error, context: {})
+      subscriber.report(view_404, handled: false, severity: :error, context: {})
       expect(captured_events).to be_empty
 
-      interceptor = Cronitor::Rails::RescuedExceptionInterceptor.new(->(_env) { raise wrapped })
+      interceptor = Cronitor::Rails::RescuedExceptionInterceptor.new(->(_env) { raise view_404 })
       expect { interceptor.call({}) }.to raise_error(template_err_cls)
       expect(captured_events).to be_empty
+
+      subscriber.report(wrapped_gone, handled: false, severity: :error, context: {})
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.last['exception']['values'].last['type']).to eq('App::PaymentFailed')
+    end
+  end
+
+  describe 'Filtering scrubbing and context serialization' do
+    it 'scrubs log lines idempotently without over-filtering prose, filters Bearer tokens, and keeps context objects readable' do
+      require 'bigdecimal'
+
+      expect(Cronitor::Filtering.scrub_log_message('Login attempt password: hunter2 for user 5'))
+        .to eq('Login attempt password: [Filtered] for user 5')
+      expect(Cronitor::Filtering.scrub_log_message('Login attempt password: [Filtered] for user 5'))
+        .to eq('Login attempt password: [Filtered] for user 5')
+      expect(Cronitor::Filtering.scrub_log_message('Parameters: {"password" => "[FILTERED]", "author" => "Jane"}'))
+        .to eq('Parameters: {"password" => [Filtered], "author" => "Jane"}')
+      expect(Cronitor::Filtering.scrub_log_message('upstream call Authorization: Bearer abc.def.ghi'))
+        .to eq('upstream call Authorization: [Filtered]')
+      expect(Cronitor::Filtering.scrub_log_message('Author: Jane Doe, Tests passed: 12, cardinality=5, pinned: true'))
+        .to eq('Author: Jane Doe, Tests passed: 12, cardinality=5, pinned: true')
+
+      ctx = Cronitor::Filtering.filter_context({ amount: BigDecimal('12.50'), range: (1..5), secret: 's3cr3t' })
+      expect(ctx['amount']).to eq(BigDecimal('12.50').inspect)
+      expect(ctx['range']).to eq('1..5')
+      expect(ctx['secret']).to eq('[Filtered]')
     end
   end
 end

@@ -35,6 +35,9 @@ module Cronitor
     'ActionDispatch::Http::Parameters::ParseError',
     'ActiveRecord::RecordNotFound'
   ].freeze
+  RAILS_WRAPPER_EXCEPTIONS = [
+    'ActionView::Template::Error'
+  ].freeze
   DEFAULT_EXCLUDED_EXCEPTIONS = SIDEKIQ_EXCLUDED_EXCEPTIONS.dup.freeze
   REMOVED_ENV_VARS = {
     'CRONITOR_TELEMETRY_DOMAIN' =>
@@ -123,15 +126,16 @@ module Cronitor
       configured = excluded_exceptions
       return false if configured.nil? || configured.empty?
 
-      chain = exception_cause_chain(exception)
-      return true if chain.any? { |exc| exception_matches_list?(exc, configured) }
+      return true if exception_matches_list?(exception, configured)
 
       if check_rails_status && defined?(::ActionDispatch::ExceptionWrapper)
-        return chain.any? do |exc|
-          next false if @rails_default_exclusions_enabled && exception_matches_list?(exc, RAILS_DEFAULT_EXCLUDED_EXCEPTIONS)
+        unwrapped = unwrap_rails_wrapper_exception(exception)
+        return true if !unwrapped.equal?(exception) && exception_matches_list?(unwrapped, configured)
 
-          status = rails_status_code_for(exc)
-          status.is_a?(Integer) && status >= 400 && status < 500
+        unless @rails_default_exclusions_enabled &&
+               exception_matches_list?(unwrapped, RAILS_DEFAULT_EXCLUDED_EXCEPTIONS)
+          status = rails_status_code_for(unwrapped)
+          return true if status.is_a?(Integer) && status >= 400 && status < 500
         end
       end
 
@@ -184,16 +188,23 @@ module Cronitor
       Capture.reset_release_cache! if defined?(Cronitor::Capture)
     end
 
-    def exception_cause_chain(exception)
-      chain = []
-      seen = {}.compare_by_identity
+    def unwrap_rails_wrapper_exception(exception)
+      wrappers = if defined?(::ActionDispatch::ExceptionWrapper) &&
+                    ::ActionDispatch::ExceptionWrapper.respond_to?(:wrapper_exceptions)
+                   Array(::ActionDispatch::ExceptionWrapper.wrapper_exceptions)
+                 else
+                   RAILS_WRAPPER_EXCEPTIONS
+                 end
+
       current = exception
-      while current.is_a?(Exception) && !seen[current] && chain.length < 10
-        chain << current
+      seen = {}.compare_by_identity
+      while current.is_a?(Exception) && !seen[current] &&
+            exception_matches_list?(current, wrappers) &&
+            current.respond_to?(:cause) && current.cause.is_a?(Exception)
         seen[current] = true
-        current = current.respond_to?(:cause) ? current.cause : nil
+        current = current.cause
       end
-      chain
+      current
     end
 
     def exception_matches_list?(exception, list)

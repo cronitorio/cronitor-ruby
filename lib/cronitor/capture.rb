@@ -60,7 +60,12 @@ module Cronitor
 
       def bind_job(monitor, series, env)
         previous = Thread.current[THREAD_JOB_KEY]
-        Thread.current[THREAD_JOB_KEY] = JobContext.new(monitor, series, env)
+        effective_series = if series.nil? && previous && previous.monitor == monitor
+                             previous.series
+                           else
+                             series
+                           end
+        Thread.current[THREAD_JOB_KEY] = JobContext.new(monitor, effective_series, env)
         previous
       end
 

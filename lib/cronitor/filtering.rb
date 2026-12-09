@@ -9,6 +9,9 @@ module Cronitor
     DEFAULT_MAX_STRING_LENGTH = 512
     DEFAULT_MAX_ITEMS = 20
 
+    SENSITIVE_SEGMENT_RE =
+      /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv2?|cvc2?|iban|ssn|pin|pwd|pass|otp|salt)(?:\z|[^a-z0-9])/i.freeze
+    AUTH_SCHEME_RE = /\G(?:Bearer|Basic|Token)[ \t]+/i.freeze
     URL_SCHEME_RE = %r{\A[a-z][a-z0-9+.\-]*://}i.freeze
     URI_USERINFO_STRIP_RE = %r{([a-z][a-z0-9+.\-]*://)([^\s/@"'<>]+)@}i.freeze
     STARTED_IP_RE = /(\bStarted\s+[A-Z]+\s+"[^"]*"\s+for\s+)(\[?[0-9a-fA-F:.]+\]?)(?=\s|\z)/.freeze
@@ -23,10 +26,13 @@ module Cronitor
         return false if key.nil?
 
         str = key.to_s
-        return true if LocalVariables.sensitive_name?(str)
+        return true if LocalVariables::SENSITIVE_SUBSTRING_RE.match?(str)
 
         normalized = str.tr('- .', '___')
-        LocalVariables.sensitive_name?(normalized)
+        if /[A-Z]/.match?(normalized)
+          normalized = normalized.gsub(/([a-z\d])([A-Z])/, '\1_\2').gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2')
+        end
+        SENSITIVE_SEGMENT_RE.match?(normalized)
       rescue StandardError
         false
       end
@@ -158,11 +164,7 @@ module Cronitor
         when Integer, Float, TrueClass, FalseClass, NilClass
           value
         else
-          inspected = safe_inspect(value)
-          scrubbed = LocalVariables.scrub_secrets(inspected)
-          return FILTERED if sensitive_value?(scrubbed)
-
-          truncate(scrubbed, max_length)
+          filter_inspected_object(value, max_length: max_length)
         end
       rescue StandardError
         FILTERED
@@ -230,9 +232,18 @@ module Cronitor
 
         result = text.gsub(STARTED_IP_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
         result = result.sub(ACTIVE_JOB_ARGS_RE, '')
+        result = result.gsub(URI_USERINFO_STRIP_RE) { "#{Regexp.last_match(1)}#{FILTERED}@" }
+        result = result.gsub(LocalVariables::QUERY_PARAM_RE) do |match|
+          key = Regexp.last_match(2)
+          val = Regexp.last_match(3)
+          if val != FILTERED && sensitive_key?(key)
+            "#{Regexp.last_match(1)}#{key}=#{FILTERED}"
+          else
+            match
+          end
+        end
         param_filter = PARAMETERS_PREFIX_RE.match?(result) ? rails_parameter_filter : nil
         result = scrub_kv_pairs(result, param_filter)
-        result = LocalVariables.scrub_secrets(result)
         LocalVariables.scrub_luhn_cards(result)
       rescue StandardError
         text
@@ -322,7 +333,7 @@ module Cronitor
           elsif defined?(::Date) && value.is_a?(::Date)
             value.respond_to?(:iso8601) ? value.iso8601 : value.to_s
           else
-            "#<#{value.class.name || 'Object'}>"
+            filter_inspected_object(value)
           end
         end
       rescue StandardError
@@ -384,6 +395,21 @@ module Cronitor
         false
       end
 
+      def filter_inspected_object(value, max_length: DEFAULT_MAX_STRING_LENGTH)
+        inspected = safe_inspect(value)
+        scrubbed = LocalVariables.scrub_secrets(inspected)
+        return FILTERED if sensitive_value?(scrubbed)
+
+        truncate(scrubbed, max_length)
+      end
+
+      def already_filtered?(str, pos)
+        return false unless str[pos, FILTERED.length] == FILTERED
+
+        next_pos = pos + FILTERED.length
+        next_pos >= str.length || VALUE_DELIM_RE.match?(str[next_pos])
+      end
+
       def scrub_kv_pairs(str, param_filter)
         out = +''
         idx = 0
@@ -402,12 +428,17 @@ module Cronitor
 
           val_start = match.end(0)
           if sensitive_key?(key) || rails_filtered_key?(key, param_filter)
-            val_end = scan_value_end(str, val_start)
-            if val_end > val_start
+            if already_filtered?(str, val_start)
               out << FILTERED
-              idx = val_end
+              idx = val_start + FILTERED.length
             else
-              idx = val_start
+              val_end = scan_value_end(str, val_start)
+              if val_end > val_start
+                out << FILTERED
+                idx = val_end
+              else
+                idx = val_start
+              end
             end
           else
             idx = val_start
@@ -420,6 +451,20 @@ module Cronitor
       end
 
       def scan_value_end(str, pos)
+        len = str.length
+        return pos if pos >= len
+
+        scheme_match = AUTH_SCHEME_RE.match(str, pos)
+        if scheme_match
+          after_scheme = scheme_match.end(0)
+          token_end = scan_simple_value_end(str, after_scheme)
+          return token_end if token_end > after_scheme
+        end
+
+        scan_simple_value_end(str, pos)
+      end
+
+      def scan_simple_value_end(str, pos)
         len = str.length
         return pos if pos >= len
 

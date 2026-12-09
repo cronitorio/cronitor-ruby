@@ -21,14 +21,15 @@ module Cronitor
     IPV4_RE = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])/.freeze
     DIGIT_RUN_RE = /\d+(?:[ \-.]\d+)*/.freeze
 
+    AUTH_SCHEME_PREFIX = '(?:(?i:Bearer|Basic|Token)[ \t]+)?'
     URI_USERINFO_RE = %r{([a-z][a-z0-9+.\-]*://)([^\s/@"'<>]+)@}i.freeze
-    QUERY_PARAM_RE = /([?&])([A-Za-z0-9_.\-%]+)=([^&\s#"'>\]]*)/.freeze
+    QUERY_PARAM_RE = /([?&])([A-Za-z0-9_.\-%]+)=(\[Filtered\]|[^&\s#"'>\]]*)/.freeze
     QUOTED_KEY_KV_RE =
-      /(["'])([A-Za-z0-9_.\-]+)\1(\s*(?:=>|:)\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#]+)/.freeze
+      /(["'])([A-Za-z0-9_.\-]+)\1(\s*(?:=>|:)\s*)(\[Filtered\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#{AUTH_SCHEME_PREFIX}[^\s,})\]>&;#]+)/.freeze
     SYMBOL_ARROW_KV_RE =
-      /(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#]+)/.freeze
+      /(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*)(\[Filtered\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#{AUTH_SCHEME_PREFIX}[^\s,})\]>&;#]+)/.freeze
     IDENT_KV_RE =
-      /(^|[\s{,(\[;<"'])(@?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?::(?![:\/])|=(?![=>]))\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#"']+)/.freeze
+      /(^|[\s{,(\[;<"'])(@?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?::(?![:\/])|=(?![=>]))\s*)(\[Filtered\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#{AUTH_SCHEME_PREFIX}[^\s,})\]>&;#"']+)/.freeze
 
     class DetachedValue
       attr_reader :text
@@ -583,11 +584,17 @@ module Cronitor
         result = text.gsub(URI_USERINFO_RE) { "#{Regexp.last_match(1)}#{FILTERED}@" }
         result = result.gsub(QUERY_PARAM_RE) do |match|
           key = Regexp.last_match(2)
-          sensitive_name?(key) ? "#{Regexp.last_match(1)}#{key}=#{FILTERED}" : match
+          val = Regexp.last_match(3)
+          if val != FILTERED && sensitive_name?(key)
+            "#{Regexp.last_match(1)}#{key}=#{FILTERED}"
+          else
+            match
+          end
         end
         result = result.gsub(QUOTED_KEY_KV_RE) do |match|
           key = Regexp.last_match(2)
-          if sensitive_name?(key)
+          val = Regexp.last_match(4)
+          if val != FILTERED && sensitive_name?(key)
             q = Regexp.last_match(1)
             "#{q}#{key}#{q}#{Regexp.last_match(3)}#{FILTERED}"
           else
@@ -596,7 +603,8 @@ module Cronitor
         end
         result = result.gsub(SYMBOL_ARROW_KV_RE) do |match|
           key = Regexp.last_match(2)
-          if sensitive_name?(key)
+          val = Regexp.last_match(4)
+          if val != FILTERED && sensitive_name?(key)
             "#{Regexp.last_match(1)}:#{key}#{Regexp.last_match(3)}#{FILTERED}"
           else
             match
@@ -604,7 +612,8 @@ module Cronitor
         end
         result.gsub(IDENT_KV_RE) do |match|
           key = Regexp.last_match(3)
-          if sensitive_name?(key)
+          val = Regexp.last_match(5)
+          if val != FILTERED && sensitive_name?(key)
             "#{Regexp.last_match(1)}#{Regexp.last_match(2)}#{key}#{Regexp.last_match(4)}#{FILTERED}"
           else
             match
