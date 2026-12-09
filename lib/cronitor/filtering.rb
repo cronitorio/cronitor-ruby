@@ -330,9 +330,13 @@ module Cronitor
         when Symbol
           value.to_s
         when Struct
-          if builtin_methods?(value, Struct, :inspect, :each_pair) && (next_seen = mark_seen(value, seen))
-            filter_context_value(struct_to_hash(value), use_rails_filter: use_rails_filter, depth: depth + 1,
-                                                         seen: next_seen, param_filter: param_filter)
+          if builtin_methods?(value, Struct, :inspect, :each_pair)
+            if (next_seen = mark_seen(value, seen))
+              filter_context_value(struct_to_hash(value), use_rails_filter: use_rails_filter, depth: depth + 1,
+                                                           seen: next_seen, param_filter: param_filter)
+            else
+              '#<struct>'
+            end
           else
             filter_inspected_object(value, param_filter: param_filter || rails_parameter_filter)
           end
@@ -341,11 +345,14 @@ module Cronitor
         when URI::Generic
           filter_url(value.to_s)
         else
-          if defined?(::Set) && value.is_a?(Set) && builtin_methods?(value, Set, :inspect, :to_a, :each) &&
-             (next_seen = mark_seen(value, seen))
-            filter_context_value(Set.instance_method(:to_a).bind(value).call, use_rails_filter: use_rails_filter,
-                                                                              depth: depth + 1, seen: next_seen,
-                                                                              param_filter: param_filter)
+          if defined?(::Set) && value.is_a?(Set) && builtin_methods?(value, Set, :inspect, :to_a, :each)
+            if (next_seen = mark_seen(value, seen))
+              filter_context_value(Set.instance_method(:to_a).bind(value).call, use_rails_filter: use_rails_filter,
+                                                                                depth: depth + 1, seen: next_seen,
+                                                                                param_filter: param_filter)
+            else
+              '#<Set>'
+            end
           elsif active_job_object?(value)
             summarize_active_job(value, param_filter: param_filter)
           elsif defined?(::Date) && value.is_a?(::Date)
