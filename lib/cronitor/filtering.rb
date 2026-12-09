@@ -10,7 +10,9 @@ module Cronitor
     DEFAULT_MAX_ITEMS = 20
 
     SENSITIVE_SEGMENT_RE =
-      /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv2?|cvc2?|iban|ssn|pin|pwd|pass|otp|salt)(?:\z|[^a-z0-9])/i.freeze
+      /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv2?|cvc2?|iban|ssn|pin|pwd|passw(?:or)?d|passphrase|passcode|passkey|otp|totp|salt|crypt|certificate)(?:\z|[^a-z0-9])/i.freeze
+    STRUCTURED_KEY_RE =
+      /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv2?|cvc2?|iban|ssn|pin|pwd|pass|otp|totp|salt|crypt|certificate)/i.freeze
     AUTH_SCHEME_RE = /\G(?:Bearer|Basic|Token)[ \t]+/i.freeze
     URL_SCHEME_RE = %r{\A[a-z][a-z0-9+.\-]*://}i.freeze
     URI_USERINFO_STRIP_RE = %r{([a-z][a-z0-9+.\-]*://)([^\s/@"'<>]+)@}i.freeze
@@ -22,17 +24,18 @@ module Cronitor
     VALUE_DELIM_RE = /[\s,})\]>&;#]/.freeze
 
     class << self
-      def sensitive_key?(key)
+      def sensitive_key?(key, free_text: false)
         return false if key.nil?
 
         str = key.to_s
         return true if LocalVariables::SENSITIVE_SUBSTRING_RE.match?(str)
+        return true if !free_text && LocalVariables.sensitive_name?(key)
 
         normalized = str.tr('- .', '___')
         if /[A-Z]/.match?(normalized)
           normalized = normalized.gsub(/([a-z\d])([A-Z])/, '\1_\2').gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2')
         end
-        SENSITIVE_SEGMENT_RE.match?(normalized)
+        (free_text ? SENSITIVE_SEGMENT_RE : STRUCTURED_KEY_RE).match?(normalized)
       rescue StandardError
         false
       end
@@ -332,8 +335,11 @@ module Cronitor
             summarize_active_job(value, param_filter: param_filter)
           elsif defined?(::Date) && value.is_a?(::Date)
             value.respond_to?(:iso8601) ? value.iso8601 : value.to_s
+          elsif (hash = parameters_to_hash(value))
+            filter_context_value(hash, use_rails_filter: true, depth: depth + 1,
+                                       seen: seen, param_filter: param_filter)
           else
-            filter_inspected_object(value)
+            filter_inspected_object(value, param_filter: param_filter || rails_parameter_filter)
           end
         end
       rescue StandardError
@@ -395,9 +401,20 @@ module Cronitor
         false
       end
 
-      def filter_inspected_object(value, max_length: DEFAULT_MAX_STRING_LENGTH)
+      def parameters_to_hash(value)
+        return nil unless defined?(::ActionController::Parameters) && value.is_a?(::ActionController::Parameters)
+        return nil unless value.respond_to?(:to_unsafe_h)
+
+        h = value.to_unsafe_h
+        h.is_a?(Hash) ? h : nil
+      rescue StandardError
+        nil
+      end
+
+      def filter_inspected_object(value, max_length: DEFAULT_MAX_STRING_LENGTH, param_filter: nil)
         inspected = safe_inspect(value)
         scrubbed = LocalVariables.scrub_secrets(inspected)
+        scrubbed = scrub_kv_pairs(scrubbed, param_filter) if param_filter
         return FILTERED if sensitive_value?(scrubbed)
 
         truncate(scrubbed, max_length)
@@ -427,7 +444,7 @@ module Cronitor
           out << match[0]
 
           val_start = match.end(0)
-          if sensitive_key?(key) || rails_filtered_key?(key, param_filter)
+          if sensitive_key?(key, free_text: true) || rails_filtered_key?(key, param_filter)
             if already_filtered?(str, val_start)
               out << FILTERED
               idx = val_start + FILTERED.length

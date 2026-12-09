@@ -15,7 +15,7 @@ module Cronitor
     EMPTY_FORMATTED_ENTRY = [:formatted, {}.freeze].freeze
 
     SENSITIVE_SUBSTRING_RE =
-      /(?:password|passwd|secret|token|api[_-]?key|credential|session|csrf|cookie|private[_-]?key|access[_-]?key|bearer|signature|authorization|auth[_-]?key|basic[_-]?auth|credit[_-]?card|pin[_-]?code|card[_-]?number)/i.freeze
+      /(?:password|passwd|secret|token|api[_-]?key|credential|session|csrf|cookie|private[_-]?key|access[_-]?key|bearer|signature|authorization|pass(?:phrase|code|key)|auth[_-]?key|basic[_-]?auth|credit[_-]?card|pin[_-]?code|card[_-]?number)/i.freeze
     SENSITIVE_TOKEN_RE =
       /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv|cvc|iban|ssn|pin)(?:\z|[^a-z0-9])/i.freeze
     IPV4_RE = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])/.freeze
@@ -244,6 +244,8 @@ module Cronitor
         text
       end
 
+
+      private
 
       def with_mutex(mutex)
         entered = false
@@ -575,6 +577,8 @@ module Cronitor
           '<unrepresentable>'
         end
       end
+
+      public
 
 
       def scrub_secrets(text)
