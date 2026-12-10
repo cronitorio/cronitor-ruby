@@ -787,6 +787,54 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'Rake transaction' do
+    let(:rake_app) do
+      app = Rake::Application.new
+      allow(app).to receive(:trace)
+      allow(app).to receive(:top_level_tasks).and_return(['setup', 'billing:charge[ada@example.com]'])
+      app.define_task(Rake::Task, 'setup') { nil }
+      app.define_task(Rake::Task, 'billing:charge', [:email]) { raise IOError, 'charge failed' }
+      app.define_task(Rake::Task, 'billing:all') { app['billing:charge'].invoke('ada@example.com') }
+      app
+    end
+
+    def report(error)
+      original = $stderr
+      $stderr = StringIO.new
+      rake_app.display_error_message(error)
+      captured_events.last
+    ensure
+      $stderr = original
+    end
+
+    def error_of
+      yield
+      nil
+    rescue StandardError => e
+      e
+    end
+
+    it 'is the name of the task that raised, without the arguments' do
+      event = report(error_of { rake_app['billing:charge'].invoke('ada@example.com') })
+
+      expect(event['transaction']).to eq('billing:charge')
+      expect(event['tags']).to include('rake_task' => 'billing:charge')
+    end
+
+    it 'is the name of the innermost task when a task invokes another task' do
+      event = report(error_of { rake_app['billing:all'].invoke })
+
+      expect(event['transaction']).to eq('billing:charge')
+    end
+
+    it 'is the list of top-level tasks without arguments when no task raised' do
+      event = report(RuntimeError.new('could not load the Rakefile'))
+
+      expect(event['transaction']).to eq('setup billing:charge')
+      expect(event['tags']).to include('rake_task' => 'setup billing:charge')
+    end
+  end
+
   describe 'exceptions that wrap an exception already sent' do
     def wrapped_view_error
       begin

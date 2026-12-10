@@ -349,7 +349,7 @@ Jobs that do not include `Cronitor::ActiveJob` still receive automatic error cap
 
 ### Rake
 
-When `Rake` is loaded (in Rails via `rake_tasks` or standalone via `require 'cronitor/rake'`), exceptions escaping a Rake task are captured with mechanism `rake` and `transaction` set to the task name, then flushed before Rake exits (without double-capturing in the `at_exit` hook).
+When `Rake` is loaded (in Rails via `rake_tasks` or standalone via `require 'cronitor/rake'`), exceptions escaping a Rake task are captured with mechanism `rake`, and with `transaction` and the `rake_task` tag set to the name of the task that raised (without task arguments), then flushed before Rake exits (without double-capturing in the `at_exit` hook).
 
 ### Sidekiq
 
