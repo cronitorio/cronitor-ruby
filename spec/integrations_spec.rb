@@ -1197,6 +1197,64 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'one-time codes in a query string' do
+    let(:app_logger) { Logger.new(StringIO.new) }
+
+    it 'filters code, otp and pin as parameter names of a query string' do
+      Cronitor.send_default_pii = true
+
+      expect(Cronitor::Filtering.filter_query_string('code=oauthcode123&state=xyz&otp=654321&pin=9999&page=2'))
+        .to eq('code=[Filtered]&state=xyz&otp=[Filtered]&pin=[Filtered]&page=2')
+      expect(Cronitor::Filtering.filter_query_string('CODE=oauthcode123&oauth[code]=nested456'))
+        .to eq('CODE=[Filtered]&oauth[code]=[Filtered]')
+      expect(Cronitor::Filtering.filter_query_string('code=%ZZbroken&code=again'))
+        .not_to match(/broken|again/)
+      expect(Cronitor::Filtering.filter_path('/oauth/callback?code=oauthcode123&page=2'))
+        .to eq('/oauth/callback?code=[Filtered]&page=2')
+      expect(Cronitor::Filtering.filter_url('https://shop.example.com/cb?code=oauthcode123'))
+        .to eq('https://shop.example.com/cb?code=[Filtered]')
+    end
+
+    it 'keeps parameters whose name only holds the word code' do
+      Cronitor.send_default_pii = true
+
+      expect(Cronitor::Filtering.filter_query_string('status_code=500&zip_code=10115&country_code=DE&codes=a'))
+        .to eq('status_code=500&zip_code=10115&country_code=DE&codes=a')
+    end
+
+    it 'does not treat code as a sensitive key outside a query string' do
+      expect(Cronitor::Filtering.sensitive_key?('code')).to be(false)
+      expect(Cronitor::Filtering.filter_value({ 'code' => 'E42', 'error' => { 'code' => 500 } }))
+        .to eq('code' => 'E42', 'error' => { 'code' => 500 })
+    end
+
+    it 'filters the code in request.query_string' do
+      Cronitor.send_default_pii = true
+      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise 'callback failed' })
+      env = Rack::MockRequest.env_for('https://shop.example.com/oauth/callback?code=oauthcode123&page=2')
+
+      expect { app.call(env) }.to raise_error(RuntimeError, 'callback failed')
+
+      expect(captured_events.first['request']['query_string']).to eq('code=[Filtered]&page=2')
+    end
+
+    it 'filters the code in the two Rails breadcrumbs of a request' do
+      Cronitor.send_default_pii = true
+      app_logger.info('Started GET "/oauth/callback?code=oauthcode123&page=2" for 203.0.113.9 at 2026-01-01 10:00:00 +0000')
+      Cronitor::Rails::Notifications.send(
+        :record_event, 'process_action.action_controller', Time.now,
+        { controller: 'OauthController', action: 'callback', status: 500, method: 'GET',
+          path: '/oauth/callback?code=oauthcode123&page=2' }
+      )
+      Cronitor.capture_message('probe')
+
+      crumbs = captured_events.last['breadcrumbs']['values']
+      expect(JSON.generate(crumbs)).not_to include('oauthcode123')
+      expect(crumbs.first['message']).to start_with('Started GET "/oauth/callback?code=[Filtered]&page=2" for 203.0.113.9')
+      expect(crumbs.last['data']['path']).to eq('/oauth/callback?code=[Filtered]&page=2')
+    end
+  end
+
   describe 'sensitive keys in structured data' do
     def filtered_keys(keys)
       keys.select { |key| Cronitor::Filtering.sensitive_key?(key) }

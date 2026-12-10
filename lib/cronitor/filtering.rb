@@ -30,6 +30,9 @@ module Cronitor
     VALUE_DELIM_RE = /[\s,})\]>&;#]/.freeze
     BYTE_SCAN_ENCODINGS = [Encoding::UTF_8, Encoding::US_ASCII, Encoding::BINARY].freeze
     MAX_CACHED_KEYS = 10_000
+    # Parameter names that hold a credential in a query string: the code of an OAuth callback or a
+    # one-time password. As keys of other data (the code of an error) they are too common to filter.
+    QUERY_CREDENTIAL_KEYS = %w[code otp pin ssn].freeze
     MAX_CACHED_KEY_LENGTH = 100
 
     @sensitive_keys = {}
@@ -50,6 +53,15 @@ module Cronitor
 
         cache.clear if cache.size >= MAX_CACHED_KEYS
         cache[str] = sensitive_key_uncached?(str, free_text)
+      rescue StandardError
+        false
+      end
+
+      # True for a sensitive key and for the name of a query parameter that holds a one-time credential.
+      def sensitive_query_key?(key)
+        return true if sensitive_key?(key)
+
+        QUERY_CREDENTIAL_KEYS.include?(key.to_s.downcase)
       rescue StandardError
         false
       end
@@ -79,7 +91,7 @@ module Cronitor
         nil
       end
 
-      def filter_hash(hash, use_rails_filter: true, depth: 0, seen: nil, param_filter: nil)
+      def filter_hash(hash, use_rails_filter: true, depth: 0, seen: nil, param_filter: nil, query: false)
         return {} unless hash.is_a?(Hash)
         return {} if depth >= MAX_DEPTH
 
@@ -97,10 +109,11 @@ module Cronitor
           next if key.nil?
 
           key_str = key.to_s
-          result[key_str] = if sensitive_key?(key_str)
+          result[key_str] = if query ? sensitive_query_key?(key_str) : sensitive_key?(key_str)
                               FILTERED
                             else
-                              filter_value(value, use_rails_filter: false, depth: depth + 1, seen: next_seen)
+                              filter_value(value, use_rails_filter: false, depth: depth + 1, seen: next_seen,
+                                                  query: query)
                             end
         end
         result
@@ -108,13 +121,14 @@ module Cronitor
         {}
       end
 
-      def filter_value(value, use_rails_filter: true, depth: 0, seen: nil, param_filter: nil)
+      def filter_value(value, use_rails_filter: true, depth: 0, seen: nil, param_filter: nil, query: false)
         return FILTERED if depth >= MAX_DEPTH
 
         param_filter ||= rails_parameter_filter if use_rails_filter
         case value
         when Hash
-          filter_hash(value, use_rails_filter: use_rails_filter, depth: depth, seen: seen, param_filter: param_filter)
+          filter_hash(value, use_rails_filter: use_rails_filter, depth: depth, seen: seen, param_filter: param_filter,
+                             query: query)
         when Array
           seen ||= {}.compare_by_identity
           return [] if seen[value]
@@ -123,7 +137,7 @@ module Cronitor
           next_seen[value] = true
           value.map do |item|
             filter_value(item, use_rails_filter: use_rails_filter, depth: depth + 1,
-                               seen: next_seen, param_filter: param_filter)
+                               seen: next_seen, param_filter: param_filter, query: query)
           end
         when String
           sensitive_value?(value) ? FILTERED : value
@@ -204,7 +218,7 @@ module Cronitor
         str = raw_query.to_s
         parsed = parse_query(str)
         if parsed.is_a?(Hash) && !parsed.empty?
-          filtered = filter_hash(parsed, use_rails_filter: use_rails_filter)
+          filtered = filter_hash(parsed, use_rails_filter: use_rails_filter, query: true)
           formatted = format_query_hash(filtered)
           return formatted.empty? ? nil : formatted
         end
@@ -260,7 +274,7 @@ module Cronitor
         result = result.gsub(LocalVariables::QUERY_PARAM_RE) do |match|
           key = Regexp.last_match(2)
           val = Regexp.last_match(3)
-          if val != FILTERED && sensitive_key?(key)
+          if val != FILTERED && sensitive_query_key?(key)
             "#{Regexp.last_match(1)}#{key}=#{FILTERED}"
           else
             match
@@ -693,7 +707,7 @@ module Cronitor
           rescue StandardError
             key.to_s
           end
-          if sensitive_key?(decoded_key)
+          if sensitive_query_key?(decoded_key)
             "#{key}=#{FILTERED}"
           elsif val.nil?
             key
