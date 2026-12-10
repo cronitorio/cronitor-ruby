@@ -23,6 +23,8 @@ module Cronitor
     MAX_FRAMES = 100
     MAX_LINE_LENGTH = 1000
     CONTEXT_LINES = 5
+    SOURCE_CACHE_FILES = 100
+    SOURCE_CACHE_MAX_FILE_BYTES = 512 * 1024
 
     EVENT_LEVELS = {
       'fatal' => 'fatal',
@@ -57,6 +59,8 @@ module Cronitor
     # WeakMap, and any other value object would be collected while the exception is still alive.
     @captured_exceptions = ObjectSpace::WeakMap.new
     @opted_out_exceptions = ObjectSpace::WeakMap.new
+    @source_cache_mutex = Mutex.new
+    @source_cache = {}
 
     class << self
       def current_job
@@ -667,10 +671,9 @@ module Cronitor
 
       def source_context(abs_path, lineno)
         return [[], nil, []] if lineno.nil? || lineno < 1 || abs_path.start_with?('<', '(')
-        return [[], nil, []] unless File.file?(abs_path) && File.readable?(abs_path)
 
-        lines = File.readlines(abs_path)
-        return [[], nil, []] if lines.empty? || lineno > lines.length
+        lines = source_lines(abs_path)
+        return [[], nil, []] if lines.nil? || lines.empty? || lineno > lines.length
 
         index = lineno - 1
         start_idx = [0, index - CONTEXT_LINES].max
@@ -689,6 +692,29 @@ module Cronitor
       # A frame is in-app when its file is under project_root and is not vendored code, a gem or a
       # file of the Ruby installation. A relative path that names no file under project_root is
       # in-app only when it starts with one of the usual application directories.
+      # The lines of a source file. A stack trace names the same few files again and again, so the
+      # lines are kept per file until the file changes. The cache holds at most SOURCE_CACHE_FILES
+      # files; a larger file is read each time.
+      def source_lines(abs_path)
+        stat = File.stat(abs_path)
+        return nil unless stat.file? && stat.readable?
+
+        version = [stat.mtime, stat.size]
+        cached = with_mutex(@source_cache_mutex) { @source_cache[abs_path] }
+        return cached[1] if cached && cached[0] == version
+
+        lines = File.readlines(abs_path)
+        if stat.size <= SOURCE_CACHE_MAX_FILE_BYTES
+          with_mutex(@source_cache_mutex) do
+            @source_cache.clear if @source_cache.size >= SOURCE_CACHE_FILES && !@source_cache.key?(abs_path)
+            @source_cache[abs_path] = [version, lines]
+          end
+        end
+        lines
+      rescue SystemCallError, IOError
+        nil
+      end
+
       def in_app?(raw_path, abs_path)
         return false if gem_or_bundler_path?(raw_path) || gem_or_bundler_path?(abs_path)
         return false if abs_path.start_with?(RUBY_LIBRARY_PREFIX)

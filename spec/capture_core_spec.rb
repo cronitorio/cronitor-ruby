@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'stringio'
+require 'tmpdir'
 
 RSpec.describe 'Cronitor core error capture' do
   let(:captured_events) { [] }
@@ -258,6 +259,57 @@ RSpec.describe 'Cronitor core error capture' do
       )
 
       expect(frames.map { |f| f['in_app'] }).to eq([true, false])
+    end
+  end
+
+  describe 'source context' do
+    def capture_with_frames(path, *linenos)
+      error = RuntimeError.new('source context')
+      error.set_backtrace(linenos.map { |lineno| "#{path}:#{lineno}:in 'run'" })
+      Cronitor.capture_exception(error)
+      captured_events.last['exception']['values'].last['stacktrace']['frames'].reverse
+    end
+
+    it 'reads a source file once for many frames and many events' do
+      Dir.mktmpdir('cronitor-source') do |dir|
+        path = File.join(dir, 'job.rb')
+        File.write(path, (1..30).map { |i| "line #{i}\n" }.join)
+        allow(File).to receive(:readlines).and_call_original
+        expect(File).to receive(:readlines).with(path).once.and_call_original
+
+        first = capture_with_frames(path, 10, 20)
+        second = capture_with_frames(path, 30)
+
+        expect(first.map { |f| f['context_line'] }).to eq(['line 10', 'line 20'])
+        expect(first.first['pre_context']).to eq(['line 5', 'line 6', 'line 7', 'line 8', 'line 9'])
+        expect(second.first['context_line']).to eq('line 30')
+        expect(second.first['post_context']).to eq([])
+      end
+    end
+
+    it 'reads a source file again after the file changes' do
+      Dir.mktmpdir('cronitor-source') do |dir|
+        path = File.join(dir, 'job.rb')
+        File.write(path, "old line 1\nold line 2\n")
+        File.utime(Time.at(1_700_000_000), Time.at(1_700_000_000), path)
+        expect(capture_with_frames(path, 2).first['context_line']).to eq('old line 2')
+
+        File.write(path, "new line 1\nnew line 2\n")
+        File.utime(Time.at(1_700_000_060), Time.at(1_700_000_060), path)
+        expect(capture_with_frames(path, 2).first['context_line']).to eq('new line 2')
+      end
+    end
+
+    it 'keeps a bounded number of files' do
+      Dir.mktmpdir('cronitor-source') do |dir|
+        paths = Array.new(Cronitor::Capture::SOURCE_CACHE_FILES + 5) do |i|
+          File.join(dir, "file_#{i}.rb").tap { |path| File.write(path, "line of file #{i}\n") }
+        end
+        paths.each { |path| expect(capture_with_frames(path, 1).first['context_line']).to start_with('line of file') }
+
+        cache = Cronitor::Capture.instance_variable_get(:@source_cache)
+        expect(cache.size).to be <= Cronitor::Capture::SOURCE_CACHE_FILES
+      end
     end
   end
 
