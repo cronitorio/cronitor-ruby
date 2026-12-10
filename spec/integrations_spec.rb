@@ -1300,6 +1300,83 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'e-mail and IP addresses in log breadcrumbs' do
+    let(:app_logger) { Logger.new(StringIO.new) }
+
+    def crumb_messages
+      Cronitor.capture_message('probe')
+      captured_events.last['breadcrumbs']['values'].map { |crumb| crumb['message'] }
+    end
+
+    def mask(text)
+      Cronitor::Filtering.scrub_log_message(text, pii: false)
+    end
+
+    it 'replaces e-mail and IP addresses of a log line when send_default_pii is false' do
+      app_logger.info('Welcome mail sent to jane.doe+shop@mail.example.test from 203.0.113.9')
+      app_logger.warn('Blocked 2001:db8::8a2e:370:7334 and fe80::1 after 3 tries, peer [::1]:3000')
+
+      expect(crumb_messages).to eq(
+        ['Welcome mail sent to [Filtered] from [Filtered]',
+         'Blocked [Filtered] and [Filtered] after 3 tries, peer [[Filtered]]:3000']
+      )
+    end
+
+    it 'keeps e-mail and IP addresses of a log line when send_default_pii is true' do
+      Cronitor.send_default_pii = true
+      app_logger.info('Welcome mail sent to jane.doe@mail.example.test from 203.0.113.9 and fe80::1')
+
+      expect(crumb_messages).to eq(['Welcome mail sent to jane.doe@mail.example.test from 203.0.113.9 and fe80::1'])
+    end
+
+    it 'does not change exception values, message text, tags, extra or the user' do
+      Cronitor.set_user(email: 'jane@mail.example.test', ip_address: '203.0.113.9')
+      Cronitor.set_tag('peer', '203.0.113.9')
+      Cronitor.capture_message('mail to jane@mail.example.test from 203.0.113.9', extra: { peer: 'fe80::1' })
+      Cronitor.capture_exception(RuntimeError.new('no route to 203.0.113.9 for jane@mail.example.test'))
+
+      message, error = captured_events.last(2)
+      expect(message['message']['formatted']).to eq('mail to jane@mail.example.test from 203.0.113.9')
+      expect(message['extra']).to eq('peer' => 'fe80::1')
+      expect(message['tags']).to include('peer' => '203.0.113.9')
+      expect(message['user']).to eq('email' => 'jane@mail.example.test', 'ip_address' => '203.0.113.9')
+      expect(error['exception']['values'].first['value']).to eq('no route to 203.0.113.9 for jane@mail.example.test')
+    end
+
+    it 'replaces the address forms that the rule names' do
+      expect(mask('a <jane@mail.example.test>, b mailto:joe_1@x.example.co.uk.')).to eq('a <[Filtered]>, b mailto:[Filtered].')
+      expect(mask('ip=10.0.0.1, host 120.0.0.0. next 192.168.1.20:8080')).to eq('ip=[Filtered], host [Filtered]. next [Filtered]:8080')
+      expect(mask('2001:0db8:85a3:0000:0000:8a2e:0370:7334 up')).to eq('[Filtered] up')
+      expect(mask('from ::1 and (::1) and fe80::1%eth0')).to eq('from [Filtered] and ([Filtered]) and [Filtered]%eth0')
+      expect(mask('mapped ::ffff:10.0.0.1 done')).not_to include('10.0.0.1')
+      expect(mask('peer dead:beef::cafe')).to eq('peer [Filtered]')
+    end
+
+    it 'keeps text that only looks like an address' do
+      kept = ['at 12:34:56 the job Foo::Bar ran', 'ActiveRecord::Base and Dead::Beef and ::Kernel', 'version 1.2.3 of v1.2.3.4',
+              'user@ and @host and user@host alone', 'section 1.2.3.4.5', 'x::1x and a1::Bar and Cronitor::A1 and Dead::Beef::Cafe',
+              'undefined method `name\' for nil:NilClass', '#<Order:0x00007f8a1c0e id: 12>', '12:34:56:78 and aa:bb:cc:dd:ee:ff']
+      kept.each { |text| expect(mask(text)).to eq(text) }
+    end
+
+    it 'keeps the secret scrubber in front of the address rule' do
+      expect(mask('GET https://jane:s3cretpw@db.example.test/x password=hunter2 for joe@mail.example.test'))
+        .to eq('GET https://[Filtered]@db.example.test/x password=[Filtered] for [Filtered]')
+    end
+
+    it 'looks for addresses in linear time' do
+      hostile = ['a' * 100_000, 'a.' * 50_000, 'a@' * 50_000, "a@#{'b' * 100_000}", "a@#{'b.' * 50_000}", '@' * 100_000,
+                 '1.' * 50_000, '1.2.3.' * 17_000, '1' * 100_000, ':' * 100_000, 'a:' * 50_000, '1::' * 34_000,
+                 "::#{'a:' * 50_000}", 'ab:cd::' * 15_000, "#{'a:b:c:d:e:f:1' * 7_700}x"]
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      hostile.each { |text| mask(text) }
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(hostile.map(&:bytesize).min).to be >= 100_000
+      expect(elapsed).to be < 5.0
+    end
+  end
+
   describe 'one-time codes in a query string' do
     let(:app_logger) { Logger.new(StringIO.new) }
 

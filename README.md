@@ -281,9 +281,9 @@ Set `Cronitor.send_default_pii = true` to include cookies, to send the values of
 Data that is sent with both settings, because the SDK cannot know if it is personal:
 - The SQL text of `sql.active_record` breadcrumbs in Rails. Bound values are not sent. A value that your code writes into the SQL string itself, for example `where("email = '#{email}'")`, is part of the text and is sent.
 - Local variables of the frame that raised (see [Local variables](#local-variables)). A job argument or a request parameter that the method holds in a local variable, for example the `email` parameter of `perform(email)`, is sent as the value of that local variable. Set `Cronitor.include_local_variables = false` to send no local variables.
-- The other lines of your log that become breadcrumbs. Set `Cronitor.breadcrumbs_logger = [:http]` to record no log lines.
+- The other text of your log lines that become breadcrumbs. Set `Cronitor.breadcrumbs_logger = [:http]` to record no log lines.
 
-Log lines that become breadcrumbs, the message of an exception and the text of `capture_message` are scrubbed with both settings: URL credentials, values of credential-looking keys, and card numbers are replaced with `"[Filtered]"`. The exception object in your application is not changed. With `send_default_pii = false` the SDK also removes the client IP of a Rails `Started ...` line and the arguments of an ActiveJob log line.
+Log lines that become breadcrumbs, the message of an exception and the text of `capture_message` are scrubbed with both settings: URL credentials, values of credential-looking keys, and card numbers are replaced with `"[Filtered]"`. The exception object in your application is not changed. With `send_default_pii = false` the SDK also replaces every e-mail address and every IPv4 or IPv6 address in a log line that becomes a breadcrumb, and removes the arguments of an ActiveJob log line. This is done only for log lines: the message of an exception, the text of `capture_message`, tags, `extra` and the user are sent as your code gives them. A number with four parts such as `120.0.0.0` is read as an IP address. A name, a street address or a phone number in a log line is not recognized and is sent.
 
 ### Sinatra
 

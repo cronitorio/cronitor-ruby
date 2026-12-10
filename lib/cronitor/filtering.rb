@@ -20,6 +20,12 @@ module Cronitor
     URI_USERINFO_STRIP_RE = %r{([a-z][a-z0-9+.\-]*://)([^\s/@"'<>]+)@}i.freeze
     STARTED_QUERY_RE = /(\bStarted\s+[A-Z]+\s+"[^"?]*\?)([^"]*)(?=")/.freeze
     STARTED_IP_RE = /(\bStarted\s+[A-Z]+\s+"[^"]*"\s+for\s+)(\[?[0-9a-fA-F:.]+\]?)(?=\s|\z)/.freeze
+    # An e-mail address, an IPv4 address and the two forms of an IPv6 address. Each pattern can only
+    # start at the first character of a run, so the time to scan a text is linear in its length.
+    EMAIL_RE = /(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+/.freeze
+    IPV4_RE = /(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)/.freeze
+    IPV6_FULL_RE = /(?<![\w:.])(?:\h{1,4}:){7}\h{1,4}(?![\w:])/.freeze
+    IPV6_SHORT_RE = /(?<![\w:.])(?:\h{1,4}(?::\h{1,4}){0,6})?::(?:\h{1,4}(?::\h{1,4}){0,6})?(?![\w:])/.freeze
     ACTIVE_JOB_ARGS_RE = /\s+with arguments:.*\z/m.freeze
     PARAMETERS_PREFIX_RE = /\bParameters:\s*/.freeze
     PARAMETERS_HASH_RE = /(\bParameters:\s*)\{.*$/.freeze
@@ -288,8 +294,8 @@ module Cronitor
 
       # Removes secrets from a log line: URL credentials, values of sensitive keys and card numbers.
       # When send_default_pii is false it also removes the client IP and the query values of a Rails
-      # "Started" line, the arguments of an ActiveJob line and the request parameters of a Rails
-      # "Parameters:" line.
+      # "Started" line, the arguments of an ActiveJob line, the request parameters of a Rails
+      # "Parameters:" line, and every e-mail address and IP address.
       def scrub_log_message(text, pii: Cronitor.send_default_pii)
         return text unless text.is_a?(String) && !text.empty?
 
@@ -300,9 +306,27 @@ module Cronitor
           result = result.sub(ACTIVE_JOB_ARGS_RE, '')
           result = result.gsub(PARAMETERS_HASH_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
         end
-        scrub_text(result)
+        result = scrub_text(result)
+        pii ? result : mask_addresses(result)
       rescue StandardError
         text
+      end
+
+      # Replaces e-mail addresses and IP addresses in a text. An IPv6 address in the short form (with
+      # "::") is replaced when one of its groups has a digit or when it has three groups or more, so a
+      # constant path such as Dead::Beef stays.
+      def mask_addresses(text)
+        return text unless text.is_a?(String) && !text.empty?
+
+        result = text.include?('@') ? text.gsub(EMAIL_RE, FILTERED) : text
+        result = result.gsub(IPV4_RE, FILTERED) if result.include?('.')
+        return result unless result.include?(':')
+
+        result = result.gsub(IPV6_FULL_RE, FILTERED)
+        result.gsub(IPV6_SHORT_RE) do |match|
+          groups = match.split(':').reject(&:empty?)
+          groups.length >= 3 || groups.any? { |group| group.match?(/\d/) } ? FILTERED : match
+        end
       end
 
       # Removes secrets from free text: URL credentials, the values of sensitive keys and query
