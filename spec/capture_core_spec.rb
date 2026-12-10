@@ -333,6 +333,90 @@ RSpec.describe 'Cronitor core error capture' do
     end
   end
 
+  describe 'event size limit' do
+    def large_event(overrides = {})
+      {
+        'event_id' => 'a' * 32,
+        'message' => { 'formatted' => 'large event' },
+        'extra' => {},
+        'contexts' => { 'runtime' => { 'name' => 'ruby' } }
+      }.merge(overrides)
+    end
+
+    def frames_with_vars(bytes)
+      values = [{ 'type' => 'RuntimeError', 'value' => 'boom',
+                  'stacktrace' => { 'frames' => [{ 'filename' => 'app/a.rb', 'vars' => { 'blob' => 'v' * bytes } }] } }]
+      { 'values' => values }
+    end
+
+    def crumbs(count, bytes)
+      { 'values' => Array.new(count) { |i| { 'message' => "crumb #{i} #{'c' * bytes}" } } }
+    end
+
+    it 'limits the event JSON to 200 KB' do
+      expect(Cronitor::Ingest::MAX_EVENT_BYTES).to eq(200_000)
+    end
+
+    it 'sends an event of 200 KB or less without changes' do
+      event = large_event('breadcrumbs' => crumbs(20, 8000))
+      parsed = JSON.parse(Cronitor::Ingest.event_bytes(event))
+
+      expect(parsed['breadcrumbs']['values'].length).to eq(20)
+      expect(parsed['extra']).not_to have_key('_trimmed')
+    end
+
+    it 'trims an event over 200 KB and names what it dropped' do
+      event = large_event('breadcrumbs' => crumbs(40, 8000))
+      bytes = Cronitor::Ingest.event_bytes(event)
+
+      expect(bytes.bytesize).to be <= 200_000
+      parsed = JSON.parse(bytes)
+      expect(parsed).not_to have_key('breadcrumbs')
+      expect(parsed.dig('extra', '_trimmed')).to eq('breadcrumbs dropped: event over 200 KB')
+    end
+
+    it 'drops local variables first and keeps breadcrumbs when that is enough' do
+      event = large_event('exception' => frames_with_vars(150_000), 'breadcrumbs' => crumbs(10, 8000))
+      parsed = JSON.parse(Cronitor::Ingest.event_bytes(event))
+
+      expect(parsed['exception']['values'].first['stacktrace']['frames'].first).not_to have_key('vars')
+      expect(parsed['breadcrumbs']['values'].length).to eq(10)
+      expect(parsed.dig('extra', '_trimmed')).to eq('local variables dropped: event over 200 KB')
+    end
+
+    it 'drops request data and contexts last' do
+      event = large_event('request' => { 'data' => 'r' * 150_000 }, 'contexts' => { 'big' => { 'k' => 'c' * 150_000 } })
+      bytes = Cronitor::Ingest.event_bytes(event)
+
+      expect(bytes.bytesize).to be <= 200_000
+      parsed = JSON.parse(bytes)
+      expect(parsed).not_to have_key('request')
+      expect(parsed['contexts']).to eq('big' => { 'k' => 'c' * 150_000 })
+      expect(parsed.dig('extra', '_trimmed')).to eq('request dropped: event over 200 KB')
+
+      both = large_event('request' => { 'url' => 'http://example.com/' },
+                         'contexts' => { 'big' => { 'k' => 'c' * 250_000 } })
+      parsed = JSON.parse(Cronitor::Ingest.event_bytes(both))
+      expect(parsed).not_to have_key('request')
+      expect(parsed).not_to have_key('contexts')
+      expect(parsed.dig('extra', '_trimmed')).to eq('request dropped; contexts dropped: event over 200 KB')
+    end
+
+    it 'does not queue an event that is still over the limit after every trim' do
+      log = StringIO.new
+      Cronitor.logger = Logger.new(log)
+      sent = []
+      transport = Cronitor::Ingest::Transport.new(send: ->(*args) { sent << args })
+      event = large_event('message' => { 'formatted' => 'm' * 250_000 })
+
+      expect(Cronitor::Ingest.event_bytes(event)).to be_nil
+      expect(transport.submit_event(event)).to be(false)
+      transport.flush(timeout: 1.0)
+      expect(sent).to be_empty
+      expect(log.string).to include('over 200 KB after trimming')
+    end
+  end
+
   describe 'captured and opted-out marks' do
     it 'keeps the captured mark while the exception object is alive' do
       error = RuntimeError.new('marked as captured')

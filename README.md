@@ -160,6 +160,20 @@ To disable local variable capture:
 Cronitor.include_local_variables = false
 ```
 
+### Event size
+
+An event is at most 200 KB of JSON. Cronitor does not store a larger event, and the HTTP response does not report that. When an event is over the limit, the SDK removes data in this order until the event fits:
+
+1. local variables
+2. breadcrumbs
+3. source context lines around each frame
+4. `extra`
+5. all but the last 20 frames of each exception
+6. request data
+7. contexts
+
+The event then has an `extra._trimmed` entry that names what was removed, for example `local variables dropped; breadcrumbs dropped: event over 200 KB`. If the event is still over the limit after step 7, the SDK does not send it and logs a warning.
+
 ### Process exit and unhandled exceptions
 
 Uncaught exceptions that terminate the Ruby process (excluding `SystemExit`, `Interrupt`, and `SignalException`) are captured automatically at exit with level `fatal` and mechanism `at_exit`, unless already captured or `Cronitor.capture_exceptions` is `false`.
