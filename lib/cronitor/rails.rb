@@ -43,6 +43,15 @@ module Cronitor
         nil
       end
 
+      # The exception to send for an exception that Rails raised or reported. For an error in a
+      # view this is the exception that ActionView::Template::Error wraps: Rails versions differ in
+      # which of the two they hand over, and one failure must give one event of one type.
+      def reported_exception(exception)
+        Cronitor.unwrap_rails_wrapper_exception(exception)
+      rescue StandardError
+        exception
+      end
+
       def register_error_subscriber!
         return if @error_subscriber_registered
         return unless defined?(::Rails) && ::Rails.respond_to?(:error)
@@ -86,6 +95,10 @@ module Cronitor
 
         super
       end
+
+      def capture_if_eligible(exception)
+        super(Cronitor::Rails.reported_exception(exception))
+      end
     end
 
     class RescuedExceptionInterceptor
@@ -104,9 +117,11 @@ module Cronitor
 
       private
 
-      def capture_rescued(exception, env)
-        env['cronitor.rescued_exception'] = exception if env.is_a?(Hash)
+      def capture_rescued(raised, env)
+        env['cronitor.rescued_exception'] = raised if env.is_a?(Hash)
         return unless Cronitor.capture_exceptions && Cronitor.ingest_key_configured?
+
+        exception = Cronitor::Rails.reported_exception(raised)
         return if Capture.captured?(exception)
         return if Cronitor.excluded_exception?(exception, check_rails_status: true)
 
@@ -273,6 +288,8 @@ module Cronitor
       def report(error, handled:, severity:, context:, source: nil)
         return unless Cronitor.rails_error_subscriber
         return unless Cronitor.capture_exceptions && Cronitor.ingest_key_configured?
+
+        error = Cronitor::Rails.reported_exception(error)
         return if error.nil? || Capture.captured?(error)
         return if source && source.to_s.end_with?('.active_support')
         return if Cronitor.excluded_exception?(error, check_rails_status: !handled)

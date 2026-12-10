@@ -163,6 +163,27 @@ module Cronitor
       DEFAULT_MAX_BREADCRUMBS
     end
 
+    # The exception that Rails wrapper exceptions wrap, or the exception itself. Rails raises
+    # ActionView::Template::Error for an error in a view and reports the wrapped exception.
+    def unwrap_rails_wrapper_exception(exception)
+      wrappers = if defined?(::ActionDispatch::ExceptionWrapper) &&
+                    ::ActionDispatch::ExceptionWrapper.respond_to?(:wrapper_exceptions)
+                   Array(::ActionDispatch::ExceptionWrapper.wrapper_exceptions)
+                 else
+                   RAILS_WRAPPER_EXCEPTIONS
+                 end
+
+      current = exception
+      seen = {}.compare_by_identity
+      while current.is_a?(Exception) && !seen[current] &&
+            exception_matches_list?(current, wrappers) &&
+            current.respond_to?(:cause) && current.cause.is_a?(Exception)
+        seen[current] = true
+        current = current.cause
+      end
+      current
+    end
+
     def log_internal(level, message)
       target = logger
       return nil if target.nil?
@@ -186,25 +207,6 @@ module Cronitor
                         str == File::SEPARATOR ? str : str.sub(%r{#{Regexp.escape(File::SEPARATOR)}+\z}, '')
                       end
       Capture.reset_release_cache! if defined?(Cronitor::Capture)
-    end
-
-    def unwrap_rails_wrapper_exception(exception)
-      wrappers = if defined?(::ActionDispatch::ExceptionWrapper) &&
-                    ::ActionDispatch::ExceptionWrapper.respond_to?(:wrapper_exceptions)
-                   Array(::ActionDispatch::ExceptionWrapper.wrapper_exceptions)
-                 else
-                   RAILS_WRAPPER_EXCEPTIONS
-                 end
-
-      current = exception
-      seen = {}.compare_by_identity
-      while current.is_a?(Exception) && !seen[current] &&
-            exception_matches_list?(current, wrappers) &&
-            current.respond_to?(:cause) && current.cause.is_a?(Exception)
-        seen[current] = true
-        current = current.cause
-      end
-      current
     end
 
     def exception_matches_list?(exception, list)

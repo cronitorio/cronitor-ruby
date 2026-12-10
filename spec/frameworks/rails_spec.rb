@@ -111,9 +111,10 @@ RSpec.describe "Rails integration against real Rails #{Rails.version}" do
   end
 
   it 'sends exactly one event for an error raised while rendering a view' do
-    pending 'ActionView::Template::Error and its cause are both captured (two events per request)'
     expect(request.get('/broken_view').status).to eq(500)
 
     expect(events.length).to eq(1)
+    expect(events.first['exception']['values'].map { |v| v['type'] }).to eq(['KeyError'])
+    expect(events.first['exception']['values'].last['mechanism']).to eq('type' => 'rails', 'handled' => false)
   end
 end

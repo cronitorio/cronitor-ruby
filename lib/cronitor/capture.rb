@@ -82,11 +82,14 @@ module Cronitor
         Thread.current[THREAD_JOB_KEY] = token
       end
 
-      # True when an event for this exception object has been queued.
+      # True when an event for this exception object has been queued. A Rails wrapper exception
+      # (ActionView::Template::Error) also counts as sent when the exception that it wraps was sent.
       def captured?(exception)
         return false if exception.nil?
+        return true if marked_captured?(exception)
 
-        with_mutex(@exception_state_mutex) { !@captured_exceptions[exception].nil? }
+        wrapped = Cronitor.unwrap_rails_wrapper_exception(exception)
+        !wrapped.equal?(exception) && marked_captured?(wrapped)
       rescue StandardError
         false
       end
@@ -177,7 +180,7 @@ module Cronitor
         event = base_event(level, monitor, series, tags, extra, fingerprint, user, contexts, env)
         event['exception'] = { 'values' => exception_values(exc, mechanism, handled) }
         event_id = submit_event(event)
-        mark_captured(exc) if event_id
+        mark_chain_captured(exc) if event_id
         event_id
       rescue StandardError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture an exception: #{e}")
@@ -218,6 +221,17 @@ module Cronitor
         with_mutex(@exception_state_mutex) { @captured_exceptions[exception] = exception }
       rescue StandardError
         nil
+      end
+
+      # The event holds the exception and its causes, so all of them count as sent. Rails raises a
+      # wrapper (ActionView::Template::Error) first and hands over the unwrapped cause later; without
+      # this the cause would be sent as a second event.
+      def marked_captured?(exception)
+        with_mutex(@exception_state_mutex) { !@captured_exceptions[exception].nil? }
+      end
+
+      def mark_chain_captured(exception)
+        walk_chain(exception).each { |exc| mark_captured(exc) }
       end
 
       def resolve_exception(exception)

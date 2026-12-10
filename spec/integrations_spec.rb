@@ -683,6 +683,70 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'exceptions that wrap an exception already sent' do
+    def wrapped_view_error
+      begin
+        raise KeyError, 'missing price'
+      rescue KeyError
+        raise IOError, 'template error that wraps the KeyError'
+      end
+    rescue IOError => e
+      e
+    end
+
+    it 'marks every exception of the cause chain as captured' do
+      wrapper = wrapped_view_error
+      Cronitor::Capture._capture_exception(wrapper, mechanism: 'rails', handled: false)
+
+      expect(Cronitor::Capture.captured?(wrapper)).to be(true)
+      expect(Cronitor::Capture.captured?(wrapper.cause)).to be(true)
+    end
+
+    it 'sends one event when Rails hands over the wrapper first and the unwrapped cause later' do
+      wrapper = wrapped_view_error
+      inner_app = lambda do |env|
+        env['action_dispatch.exception'] = wrapper.cause
+        [500, { 'content-type' => 'text/html' }, ['error page']]
+      end
+      interceptor = Cronitor::Rails::RescuedExceptionInterceptor.new(->(_env) { raise wrapper })
+      show_exceptions = lambda do |env|
+        interceptor.call(env)
+      rescue IOError
+        inner_app.call(env)
+      end
+      app = Cronitor::Rails::CaptureExceptions.new(show_exceptions)
+
+      status, = app.call(Rack::MockRequest.env_for('/orders/1'))
+
+      expect(status).to eq(500)
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['exception']['values'].map { |v| v['type'] }).to eq(%w[KeyError IOError])
+    end
+
+    it 'sends the exception that a Rails wrapper exception wraps, once, whichever arrives first' do
+      stub_const('ActionView::Template::Error', Class.new(StandardError))
+      wrapper = begin
+        begin
+          raise KeyError, 'missing price'
+        rescue KeyError
+          raise ActionView::Template::Error, 'missing price'
+        end
+      rescue ActionView::Template::Error => e
+        e
+      end
+      interceptor = Cronitor::Rails::RescuedExceptionInterceptor.new(->(_env) { raise wrapper })
+
+      expect { interceptor.call(Rack::MockRequest.env_for('/orders/1')) }.to raise_error(wrapper.class)
+      expect(captured_events.map { |event| event['exception']['values'].map { |v| v['type'] } }).to eq([['KeyError']])
+      expect(Cronitor::Capture.captured?(wrapper)).to be(true)
+
+      Cronitor::Rails::ErrorSubscriber.new.report(wrapper, handled: false, severity: :error, context: {})
+      Cronitor::Rails::ErrorSubscriber.new.report(wrapper.cause, handled: false, severity: :error, context: {})
+      expect { interceptor.call(Rack::MockRequest.env_for('/orders/1')) }.to raise_error(wrapper.class)
+      expect(captured_events.length).to eq(1)
+    end
+  end
+
   describe 'Rails ErrorSubscriber' do
     it 'reports handled errors with severity and context, skips active_support noise, and respects opt-out' do
       subscriber = Cronitor::Rails::ErrorSubscriber.new
