@@ -50,6 +50,8 @@ module Cronitor
     @release_cache_root = nil
     @release_cache_value = nil
     @exception_state_mutex = Mutex.new
+    # Each entry maps an exception to itself. Ruby 2.5 and 2.6 cannot store true, nil or a number in a
+    # WeakMap, and any other value object would be collected while the exception is still alive.
     @captured_exceptions = ObjectSpace::WeakMap.new
     @opted_out_exceptions = ObjectSpace::WeakMap.new
 
@@ -93,7 +95,7 @@ module Cronitor
       def mark_opted_out(exception)
         return nil if exception.nil?
 
-        with_mutex(@exception_state_mutex) { @opted_out_exceptions[exception] = true }
+        with_mutex(@exception_state_mutex) { @opted_out_exceptions[exception] = exception }
       rescue StandardError
         nil
       end
@@ -206,7 +208,7 @@ module Cronitor
       def mark_captured(exception)
         return nil if exception.nil?
 
-        with_mutex(@exception_state_mutex) { @captured_exceptions[exception] = true }
+        with_mutex(@exception_state_mutex) { @captured_exceptions[exception] = exception }
       rescue StandardError
         nil
       end
