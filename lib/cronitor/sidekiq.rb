@@ -172,8 +172,10 @@ module Cronitor
 
         legacy_present = legacy_middleware_in_chain?
         monitored = should_ping?(job_payload)
-        series = monitored ? Time.now.to_f : nil
         send_pings = monitored && !legacy_present
+        # The legacy sidekiq-cronitor middleware pings without a series. A series tag on the event would
+        # then match no ping, so the event gets one only when this middleware sends the pings.
+        series = send_pings ? Time.now.to_f : nil
         invoke_ping(job_payload: job_payload, state: 'run', series: series) if send_pings
 
         previous_active = Thread.current[ACTIVE_KEY]
@@ -187,7 +189,9 @@ module Cronitor
             begin
               yield
             rescue StandardError => e
-              invoke_ping(job_payload: job_payload, state: 'fail', message: e.to_s, series: series) if send_pings
+              if send_pings
+                invoke_ping(job_payload: job_payload, state: 'fail', message: Filtering.scrub_ping_message(e), series: series)
+              end
               capture_error(job_payload, e)
               raise
             end
@@ -277,7 +281,6 @@ module Cronitor
       def build_context(job_payload, queue)
         ctx = {
           'class' => job_payload['class'],
-          'args' => Filtering.filter_and_truncate(job_payload['args']),
           'jid' => job_payload['jid'],
           'queue' => queue || job_payload['queue'],
           'retry' => job_payload['retry'],
@@ -285,6 +288,11 @@ module Cronitor
           'created_at' => job_payload['created_at'],
           'enqueued_at' => job_payload['enqueued_at']
         }
+        if Cronitor.send_default_pii
+          ctx['args'] = Filtering.filter_and_truncate(job_payload['args'])
+        else
+          ctx['arg_types'] = Filtering.argument_types(job_payload['args'])
+        end
         ctx['wrapped'] = job_payload['wrapped'] if job_payload['wrapped']
         ctx['error_class'] = job_payload['error_class'] if job_payload['error_class']
         ctx.compact

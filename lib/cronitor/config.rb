@@ -33,6 +33,8 @@ module Cronitor
     'ActionController::UnknownHttpMethod',
     'ActionDispatch::Http::MimeNegotiation::InvalidType',
     'ActionDispatch::Http::Parameters::ParseError',
+    # Any client can cause it with two headers, and its message holds the client addresses.
+    'ActionDispatch::RemoteIp::IpSpoofAttackError',
     'ActiveRecord::RecordNotFound'
   ].freeze
   RAILS_WRAPPER_EXCEPTIONS = [
@@ -51,11 +53,21 @@ module Cronitor
     attr_accessor :api_key, :api_version, :environment, :logger, :config,
                   :auto_discover_sidekiq, :ingest_url, :release, :capture_exceptions
     attr_reader :ingest_key, :include_local_variables, :project_root, :breadcrumbs_logger,
-                :send_default_pii, :excluded_exceptions, :rails_error_subscriber
+                :send_default_pii, :excluded_exceptions, :rails_error_subscriber, :before_send
     attr_writer :timeout, :ingest_timeout, :max_breadcrumbs
 
     def configure(&block)
       block.call(self)
+    end
+
+    # A callable that gets every finished event and a hint, and returns the event to send or nil to
+    # drop it. See the README section "Changing or dropping events".
+    def before_send=(hook)
+      unless hook.nil? || hook.respond_to?(:call)
+        raise ArgumentError.new('Cronitor.before_send must respond to call(event, hint), or be nil')
+      end
+
+      @before_send = hook
     end
 
     # Seconds allowed for a call to the Cronitor REST API.
@@ -163,6 +175,27 @@ module Cronitor
       DEFAULT_MAX_BREADCRUMBS
     end
 
+    # The exception that Rails wrapper exceptions wrap, or the exception itself. Rails raises
+    # ActionView::Template::Error for an error in a view and reports the wrapped exception.
+    def unwrap_rails_wrapper_exception(exception)
+      wrappers = if defined?(::ActionDispatch::ExceptionWrapper) &&
+                    ::ActionDispatch::ExceptionWrapper.respond_to?(:wrapper_exceptions)
+                   Array(::ActionDispatch::ExceptionWrapper.wrapper_exceptions)
+                 else
+                   RAILS_WRAPPER_EXCEPTIONS
+                 end
+
+      current = exception
+      seen = {}.compare_by_identity
+      while current.is_a?(Exception) && !seen[current] &&
+            exception_matches_list?(current, wrappers) &&
+            current.respond_to?(:cause) && current.cause.is_a?(Exception)
+        seen[current] = true
+        current = current.cause
+      end
+      current
+    end
+
     def log_internal(level, message)
       target = logger
       return nil if target.nil?
@@ -186,25 +219,6 @@ module Cronitor
                         str == File::SEPARATOR ? str : str.sub(%r{#{Regexp.escape(File::SEPARATOR)}+\z}, '')
                       end
       Capture.reset_release_cache! if defined?(Cronitor::Capture)
-    end
-
-    def unwrap_rails_wrapper_exception(exception)
-      wrappers = if defined?(::ActionDispatch::ExceptionWrapper) &&
-                    ::ActionDispatch::ExceptionWrapper.respond_to?(:wrapper_exceptions)
-                   Array(::ActionDispatch::ExceptionWrapper.wrapper_exceptions)
-                 else
-                   RAILS_WRAPPER_EXCEPTIONS
-                 end
-
-      current = exception
-      seen = {}.compare_by_identity
-      while current.is_a?(Exception) && !seen[current] &&
-            exception_matches_list?(current, wrappers) &&
-            current.respond_to?(:cause) && current.cause.is_a?(Exception)
-        seen[current] = true
-        current = current.cause
-      end
-      current
     end
 
     def exception_matches_list?(exception, list)
@@ -251,7 +265,7 @@ module Cronitor
   self.default_project_root = Dir.pwd
   self.breadcrumbs_logger = DEFAULT_BREADCRUMBS_LOGGER.dup
   self.max_breadcrumbs = DEFAULT_MAX_BREADCRUMBS
-  self.include_local_variables = true
+  self.include_local_variables = false
   self.send_default_pii = false
   @excluded_exceptions = DEFAULT_EXCLUDED_EXCEPTIONS.dup
   @excluded_exceptions_explicit = false

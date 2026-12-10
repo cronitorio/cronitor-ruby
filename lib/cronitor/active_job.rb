@@ -46,9 +46,12 @@ module Cronitor
       return unless target
 
       target.prepend(Instrumentation) unless target.ancestors.include?(Instrumentation)
-      if target.respond_to?(:prepend_around_perform) && !target.ancestors.include?(ContextRefresh)
+      # ActiveJob fills in the arguments and counts the execution after perform_now starts. This
+      # callback runs before the other perform callbacks and writes the job context again, so that an
+      # event sent from a callback describes the job that runs.
+      if target.respond_to?(:set_callback) && !target.ancestors.include?(ContextRefresh)
         target.include(ContextRefresh)
-        target.prepend_around_perform(:cronitor_refresh_active_job_context)
+        target.set_callback(:perform, :around, :cronitor_refresh_active_job_context, prepend: true)
       end
     rescue StandardError => e
       Cronitor.log_internal(:warn, "Cronitor could not install ActiveJob integration: #{e}")
@@ -95,9 +98,14 @@ module Cronitor
         'provider_job_id' => safe_attr(job, :provider_job_id),
         'queue_name' => safe_attr(job, :queue_name),
         'executions' => safe_attr(job, :executions),
-        'enqueued_at' => safe_attr(job, :enqueued_at),
-        'arguments' => format_arguments(safe_attr(job, :arguments))
+        'enqueued_at' => safe_attr(job, :enqueued_at)
       }
+      arguments = safe_attr(job, :arguments)
+      if Cronitor.send_default_pii
+        ctx['arguments'] = format_arguments(arguments)
+      else
+        ctx['argument_types'] = Filtering.argument_types(arguments, max_items: MAX_ARGUMENTS)
+      end
       ctx.compact
     rescue StandardError
       {}

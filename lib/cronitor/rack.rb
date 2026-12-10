@@ -66,8 +66,10 @@ module Cronitor
         env_data = build_env(env)
         req['env'] = env_data unless env_data.empty?
 
-        body_data = read_body_data(env)
-        req['data'] = body_data unless body_data.nil?
+        if Cronitor.send_default_pii
+          body_data = read_body_data(env)
+          req['data'] = body_data unless body_data.nil?
+        end
 
         req
       rescue StandardError => e
@@ -201,11 +203,15 @@ module Cronitor
         Filtering.sensitive_value?(str) ? Filtering::FILTERED : str
       end
 
+      # A header value is filtered as a URL when it holds an absolute URL, or when it is a path with a
+      # query (X-Original-Url, X-Rewrite-Url and X-Forwarded-Uri carry one). The check reads the
+      # value, not a list of header names.
       def url_like_header?(header_name, value)
         return false if value.empty?
-        return true if Filtering::URL_SCHEME_RE.match?(value)
+        return true if value.include?('://')
+        return true if value.start_with?('/') && value.include?('?')
 
-        URL_HEADERS.include?(header_name) && (value.include?('?') || value.include?('://'))
+        URL_HEADERS.include?(header_name) && value.include?('?')
       end
 
       def sensitive_cookie_name?(name)
@@ -368,6 +374,9 @@ module Cronitor
 
         txn = initial_transaction(env)
         scope.transaction = txn unless txn.nil? || txn.empty?
+        # The route is not known yet. An event that is captured while the application handles the
+        # request asks for it then.
+        scope.transaction_source = -> { resolved_transaction(env) }
 
         apply_client_ip(scope, env)
         txn
