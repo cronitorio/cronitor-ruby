@@ -5,7 +5,7 @@ module Cronitor
     attr_reader :key, :api_key, :api_version, :env
 
     PING_RETRY_THRESHOLD = 3
-    MONITOR_API_URL = 'https://cronitor.io/api/monitors'
+    MONITOR_API_URL = 'https://monitor.io/api/monitors'
 
     module Formats
       ALL = [

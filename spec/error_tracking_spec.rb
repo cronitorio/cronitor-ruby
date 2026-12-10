@@ -843,7 +843,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
   describe 'ErrorApp and ErrorGroup REST resources' do
     it 'creates, lists, updates, rotates key, and deletes an ErrorApp' do
-      stub_request(:post, 'https://cronitor.io/api/error-apps')
+      stub_request(:post, 'https://monitor.io/api/error-apps')
         .with(
           basic_auth: [test_api_key, ''],
           body: { name: 'Billing API' }.to_json
@@ -857,7 +857,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(app.key).to eq('app_123')
       expect(app.ingest_key).to eq('ing_1')
 
-      stub_request(:patch, 'https://cronitor.io/api/error-apps/app_123')
+      stub_request(:patch, 'https://monitor.io/api/error-apps/app_123')
         .with(body: { name: 'Payments API' }.to_json)
         .to_return(
           status: 200,
@@ -867,7 +867,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       app.update(name: 'Payments API')
       expect(app.name).to eq('Payments API')
 
-      stub_request(:post, 'https://cronitor.io/api/error-apps/app_123/rotate-key')
+      stub_request(:post, 'https://monitor.io/api/error-apps/app_123/rotate-key')
         .to_return(
           status: 200,
           body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_2', ingest_url: 'https://cronitor.link' }.to_json
@@ -877,24 +877,24 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(rotated).to equal(app)
       expect(app.ingest_key).to eq('ing_2')
 
-      stub_request(:delete, 'https://cronitor.io/api/error-apps/app_123')
+      stub_request(:delete, 'https://monitor.io/api/error-apps/app_123')
         .to_return(status: 204, body: '')
 
       expect(app.delete).to be(true)
     end
 
     it 'auto-paginates ErrorApp.list and guards against non-positive page_size' do
-      stub_request(:get, 'https://cronitor.io/api/error-apps')
+      stub_request(:get, 'https://monitor.io/api/error-apps')
         .with(query: { page: '1', pageSize: '2' })
         .to_return(status: 200, body: { error_apps: [{ key: 'app_1' }, { key: 'app_2' }] }.to_json)
-      stub_request(:get, 'https://cronitor.io/api/error-apps')
+      stub_request(:get, 'https://monitor.io/api/error-apps')
         .with(query: { page: '2', pageSize: '2' })
         .to_return(status: 200, body: { error_apps: [{ key: 'app_3' }] }.to_json)
 
       apps = Cronitor::ErrorApp.list(page: 1, page_size: 2, auto_paginate: true)
       expect(apps.map(&:key)).to eq(%w[app_1 app_2 app_3])
 
-      zero_stub = stub_request(:get, 'https://cronitor.io/api/error-apps')
+      zero_stub = stub_request(:get, 'https://monitor.io/api/error-apps')
                   .with(query: { page: '1', pageSize: '50' })
                   .to_return(status: 200, body: { apps: Array.new(50) { |i| { key: "app_#{i}" } } }.to_json)
 
@@ -910,7 +910,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(Cronitor::ErrorTrackingAPI.normalize_page_size(0.5)).to eq(50)
       expect(Cronitor::ErrorTrackingAPI.normalize_page_size(Float::INFINITY)).to eq(50)
 
-      app_stub = stub_request(:get, 'https://cronitor.io/api/error-apps')
+      app_stub = stub_request(:get, 'https://monitor.io/api/error-apps')
                  .with(query: { page: '1', pageSize: '50' })
                  .to_return(status: 200, body: { apps: Array.new(50) { |i| { key: "app_#{i}" } } }.to_json)
 
@@ -918,7 +918,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(apps.length).to eq(50)
       expect(app_stub).to have_been_requested.once
 
-      group_stub = stub_request(:get, 'https://cronitor.io/api/errors')
+      group_stub = stub_request(:get, 'https://monitor.io/api/errors')
                    .with(query: { 'page' => '1', 'pageSize' => '50' })
                    .to_return(status: 200, body: { errors: Array.new(50) { |i| { key: "err_#{i}" } } }.to_json)
 
@@ -935,22 +935,22 @@ RSpec.describe 'Cronitor Error Tracking' do
         rows = (first...[first + size, 250].min).map { |i| { key: "row_#{i}" } }
         { status: 200, body: { page: query['page'].to_i, page_size: size, total_count: 250, data: rows }.to_json }
       end
-      stub_request(:get, 'https://cronitor.io/api/error-apps').with(query: hash_including({})).to_return(clamped_page)
-      stub_request(:get, 'https://cronitor.io/api/errors').with(query: hash_including({})).to_return(clamped_page)
+      stub_request(:get, 'https://monitor.io/api/error-apps').with(query: hash_including({})).to_return(clamped_page)
+      stub_request(:get, 'https://monitor.io/api/errors').with(query: hash_including({})).to_return(clamped_page)
 
       expect(Cronitor::ErrorApp.list(page_size: 500, auto_paginate: true).length).to eq(250)
       expect(Cronitor::ErrorGroup.list(page_size: 500, auto_paginate: true).length).to eq(250)
     end
 
     it 'raises ErrorAppNotFound on 404' do
-      stub_request(:get, 'https://cronitor.io/api/error-apps/missing')
+      stub_request(:get, 'https://monitor.io/api/error-apps/missing')
         .to_return(status: 404, body: 'Not Found')
 
       expect { Cronitor::ErrorApp.new('missing').data }.to raise_error(Cronitor::ErrorAppNotFound)
     end
 
     it 'lists, fetches, updates ErrorGroups and retrieves events' do
-      stub_request(:get, 'https://cronitor.io/api/errors')
+      stub_request(:get, 'https://monitor.io/api/errors')
         .with(
           query: {
             'app' => 'app_123',
@@ -978,7 +978,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(groups.length).to eq(1)
       expect(groups.first.key).to eq('err_1')
 
-      stub_request(:patch, 'https://cronitor.io/api/errors/err_1')
+      stub_request(:patch, 'https://monitor.io/api/errors/err_1')
         .with(body: { status: 'resolved', env: 'production' }.to_json)
         .to_return(status: 200, body: { key: 'err_1', status: 'resolved' }.to_json)
 
@@ -986,14 +986,14 @@ RSpec.describe 'Cronitor Error Tracking' do
       group.update(status: 'resolved', env: 'production')
       expect(group.data[:status]).to eq('resolved')
 
-      stub_request(:get, 'https://cronitor.io/api/errors/err_1/events')
+      stub_request(:get, 'https://monitor.io/api/errors/err_1/events')
         .with(query: { 'limit' => '10', 'env' => 'production' })
         .to_return(status: 200, body: { data: [{ event_id: 'evt_1' }] }.to_json)
 
       events = group.events(env: 'production', limit: 10)
       expect(events['data'].first['event_id']).to eq('evt_1')
 
-      stub_request(:get, 'https://cronitor.io/api/errors/err_1/events/evt_1')
+      stub_request(:get, 'https://monitor.io/api/errors/err_1/events/evt_1')
         .to_return(status: 200, body: { event_id: 'evt_1', level: 'error' }.to_json)
 
       event = group.event('evt_1')
@@ -1001,7 +1001,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'raises ErrorGroupNotFound on 404' do
-      stub_request(:get, 'https://cronitor.io/api/errors/missing')
+      stub_request(:get, 'https://monitor.io/api/errors/missing')
         .to_return(status: 404, body: 'Not Found')
 
       expect { Cronitor::ErrorGroup.new('missing').data }.to raise_error(Cronitor::ErrorGroupNotFound)
@@ -1070,7 +1070,7 @@ RSpec.describe 'Cronitor Error Tracking' do
         assertions: ['error.new = 0'],
         notify: ['devops-alerts-slack']
       }
-      stub_request(:put, 'https://cronitor.io/api/monitors')
+      stub_request(:put, 'https://monitor.io/api/monitors')
         .with(body: { monitors: [error_monitor], rollback: false }.to_json)
         .to_return(status: 200, body: { monitors: [error_monitor] }.to_json)
 

@@ -611,6 +611,7 @@ Pings and error events go to `https://ingest.monitor.io`. When a host gives no H
 ## Upgrading from 6.1
 
 - **The default ingest host is `https://ingest.monitor.io`.** It serves the same routes as `https://cronitor.link`, and a request that it does not answer goes to `https://cronitor.link` (see [Keys and hosts](#keys-and-hosts)). `Cronitor.ingest_url = 'https://cronitor.link'` and `'https://eu.cronitor.link'` keep working and use the same host order as the new names. If you allow outbound requests by host name, add `ingest.monitor.io` or `eu.ingest.monitor.io`.
+- **The REST API is called at `https://monitor.io/api`.** Monitor sync, `cronitor.yaml` and the `Cronitor::ErrorApp` and `Cronitor::ErrorGroup` calls go there, where they went to `https://cronitor.io/api`, with the same paths and the same API key. These calls have no fallback host. If you allow outbound requests by host name, add `monitor.io`.
 - **An ingest key alone sends job pings.** With `Cronitor.ingest_key` set and no `Cronitor.api_key`, `Cronitor.job`, `Cronitor::Monitor#ping`, jobs that include `Cronitor::ActiveJob` and the Sidekiq middleware send pings; before, they sent none. In Sidekiq, every worker class then becomes a monitor. To opt out, see [Sidekiq](#sidekiq).
 
 ## Upgrading to 6.1
