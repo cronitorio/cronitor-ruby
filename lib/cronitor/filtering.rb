@@ -309,7 +309,7 @@ module Cronitor
       def scrub_log_message(text, pii: Cronitor.send_default_pii)
         return text unless text.is_a?(String) && !text.empty?
 
-        result = text
+        result = text.valid_encoding? ? text : text.scrub
         unless pii
           result = result.gsub(STARTED_QUERY_RE) { "#{Regexp.last_match(1)}#{mask_query_values(Regexp.last_match(2))}" }
           result = result.gsub(STARTED_IP_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
@@ -319,7 +319,7 @@ module Cronitor
         result = scrub_text(result)
         pii ? result : mask_addresses(result)
       rescue StandardError
-        text
+        FILTERED
       end
 
       # Replaces e-mail addresses and IP addresses in a text. An IPv6 address in the short form (with
@@ -345,6 +345,8 @@ module Cronitor
       def scrub_text(text)
         return text unless text.is_a?(String) && !text.empty?
 
+        # A pattern cannot read a text with bytes that are not valid in its encoding.
+        text = text.scrub unless text.valid_encoding?
         result = text.gsub(URI_USERINFO_STRIP_RE) { "#{Regexp.last_match(1)}#{FILTERED}@" }
         result = result.gsub(LocalVariables::QUERY_PARAM_RE) do |match|
           key = Regexp.last_match(2)
@@ -359,7 +361,7 @@ module Cronitor
         result = scrub_kv_pairs(result, param_filter)
         LocalVariables.scrub_luhn_cards(result)
       rescue StandardError
-        text
+        FILTERED
       end
 
       # Removes secrets from the message of a ping that the SDK builds from an exception. With a limit

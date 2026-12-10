@@ -1533,6 +1533,37 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'text with bytes that are not valid in its encoding' do
+    let(:app_logger) { Logger.new(StringIO.new) }
+
+    def broken(text)
+      "bad \xFF byte #{text}".dup.force_encoding('UTF-8')
+    end
+
+    it 'removes secrets from a log line, an exception value and a message' do
+      text = broken('password=hunter2 https://app:dbpass55@db.internal/x for jane@mail.example.test')
+      Cronitor.capture_message(text)
+      Cronitor.capture_exception(RuntimeError.new(text))
+
+      message, error = captured_events.last(2)
+      sent = [message['message']['formatted'], error['exception']['values'].first['value'],
+              Cronitor::Filtering.scrub_ping_message(text), Cronitor::Filtering.scrub_log_message(text, pii: true),
+              Cronitor::Filtering.scrub_log_message(text, pii: false)]
+      sent.each do |value|
+        expect(value).not_to match(/hunter2|dbpass55/)
+        expect(value).to include('password=[Filtered] https://[Filtered]@db.internal/x')
+      end
+      expect(sent.last).not_to include('jane@')
+    end
+
+    it 'keeps a text of bytes as it was when it has no secret' do
+      bytes = "caf\xC3\xA9 \xFF ok".b
+
+      expect(Cronitor::Filtering.scrub_text(bytes)).to eq(bytes)
+      expect(Cronitor::Filtering.scrub_text(broken('ok'))).to eq('bad � byte ok')
+    end
+  end
+
   describe 'one-time codes in a query string' do
     let(:app_logger) { Logger.new(StringIO.new) }
 
