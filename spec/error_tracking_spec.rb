@@ -265,6 +265,16 @@ RSpec.describe 'Cronitor Error Tracking' do
       end
     end
 
+    it 'turns off the HTTP client retry of a ping when there are other hosts, and keeps it for a custom host' do
+      ok = instance_double(HTTParty::Response, code: 200)
+      expect(HTTParty).to receive(:get).with(/ingest\.monitor\.io/, hash_including(max_retries: 0)).and_return(ok)
+      expect(HTTParty).to receive(:get).with(/ping\.example\.com/, hash_excluding(:max_retries)).and_return(ok)
+
+      ping
+      Cronitor.ingest_url = 'https://ping.example.com'
+      ping
+    end
+
     it 'sends pings to a custom ingest URL only' do
       Cronitor.ingest_url = 'https://ping.example.com'
       custom = stub_ping('https://ping.example.com').to_raise(SocketError)

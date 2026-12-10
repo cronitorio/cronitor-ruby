@@ -52,9 +52,14 @@ module Cronitor
         end
       end
 
+      # True when a base URL has other hosts to fall back to. Each of them gets a request once.
+      def several?(base)
+        list(base).length > 1
+      end
+
       # True when the error is from a walk through several hosts in which no host answered.
       def exhausted?(base, error)
-        list(base).length > 1 && NO_RESPONSE_ERRORS.any? { |type| error.is_a?(type) }
+        several?(base) && NO_RESPONSE_ERRORS.any? { |type| error.is_a?(type) }
       end
 
       private

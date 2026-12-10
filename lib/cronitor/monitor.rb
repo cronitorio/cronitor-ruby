@@ -176,6 +176,8 @@ module Cronitor
           end
           # query_string_normalizer for metrics. instead of metric[]=foo:1 we want metric=foo:1
         }
+        # Net::HTTP sends a GET a second time when the connection drops or times out before a response.
+        options[:max_retries] = 0 if Hosts.several?(base_url)
         response = Hosts.walk(base_url) { |host| Ingest.bounded_request(:get, ping_api_url(host), options) }
 
         if response.code != 200
