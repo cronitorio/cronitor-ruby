@@ -73,8 +73,9 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
       booted = wait_for(60) { log.include?('CRONITOR_SPEC middleware=') }
       expect(booted).to be(true), "sidekiq did not boot:\n#{log}"
 
-      jobs.each do |worker_class, args|
-        Sidekiq::Client.push('class' => worker_class, 'args' => args, 'queue' => 'cronitor_spec', 'retry' => false)
+      jobs.each do |worker_class, args, options|
+        Sidekiq::Client.push({ 'class' => worker_class, 'args' => args, 'queue' => 'cronitor_spec', 'retry' => false }
+          .merge(options || {}))
       end
 
       done = wait_for(30) { log.scan('CRONITOR_SPEC performed').length == jobs.length }
@@ -128,21 +129,51 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
     expect(JSON.generate(quiet)).not_to include('cart loaded', 'ada@example.com')
   end
 
-  it 'sends nothing with only an API key: no ping, no monitor, no event' do
+  def ping_names(requests)
+    requests.map(&:first).map { |line| line[%r{/p/fake_api_key_spec/(\w+\?state=\w+)}, 1] }
+  end
+
+  def all_pings
+    ['CronitorSpecOkWorker?state=run', 'CronitorSpecOkWorker?state=complete',
+     'CronitorSpecFailingWorker?state=run', 'CronitorSpecFailingWorker?state=fail']
+  end
+
+  it 'sends pings for every worker class and no event with only an API key' do
     requests = run_jobs('CRONITOR_API_KEY' => 'fake_api_key_spec')
+
+    expect(log).to match(/CRONITOR_SPEC middleware=.*Cronitor::Sidekiq::ServerMiddleware/)
+    expect(requests.map(&:first).grep(/\APOST/)).to be_empty
+    expect(ping_names(requests)).to match_array(all_pings), log
+  end
+
+  it 'sends nothing with only an API key and CRONITOR_AUTO_DISCOVER_SIDEKIQ=false' do
+    requests = run_jobs('CRONITOR_API_KEY' => 'fake_api_key_spec', 'CRONITOR_AUTO_DISCOVER_SIDEKIQ' => 'false')
 
     expect(log).to match(/CRONITOR_SPEC middleware=.*Cronitor::Sidekiq::ServerMiddleware/)
     expect(requests).to be_empty, "#{requests.map(&:first).inspect}\n#{log}"
   end
 
+  # `perform_async` copies the sidekiq_options of the worker class to the job. This spec pushes the
+  # job by the name of the class, so it gives the option itself.
+  it 'sends no ping for a job of a worker class with cronitor_disabled' do
+    requests = run_jobs({ 'CRONITOR_API_KEY' => 'fake_api_key_spec' },
+                        [['CronitorSpecOkWorker', []], ['CronitorSpecOkWorker', [], { 'cronitor_disabled' => true }]])
+
+    expect(ping_names(requests)).to eq(['CronitorSpecOkWorker?state=run', 'CronitorSpecOkWorker?state=complete']), log
+  end
+
+  it 'sends each ping one time when the middleware of sidekiq-cronitor is also in the chain' do
+    requests = run_jobs('CRONITOR_API_KEY' => 'fake_api_key_spec', 'CRONITOR_SPEC_LEGACY_MIDDLEWARE' => '1')
+
+    chain = log[/CRONITOR_SPEC middleware=(\S+)/, 1].to_s.split(',')
+    expect(chain).to include('Cronitor::Sidekiq::ServerMiddleware', 'Sidekiq::Cronitor::ServerMiddleware'), log
+    expect(ping_names(requests)).to match_array(all_pings), log
+  end
+
   it 'sends pings with only an API key when the application adds the middleware itself' do
     requests = run_jobs('CRONITOR_API_KEY' => 'fake_api_key_spec', 'CRONITOR_SPEC_ADD_MIDDLEWARE' => '1')
 
-    pings = requests.map(&:first).map { |line| line[%r{/p/fake_api_key_spec/(\w+\?state=\w+)}, 1] }
-    expect(pings).to contain_exactly(
-      'CronitorSpecOkWorker?state=run', 'CronitorSpecOkWorker?state=complete',
-      'CronitorSpecFailingWorker?state=run', 'CronitorSpecFailingWorker?state=fail'
-    )
+    expect(ping_names(requests)).to match_array(all_pings), log
   end
 
   it 'sends pings and one event with an API key and an ingest key' do

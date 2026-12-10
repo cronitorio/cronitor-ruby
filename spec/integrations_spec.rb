@@ -549,17 +549,66 @@ RSpec.describe 'Cronitor framework integrations' do
       Cronitor.ingest_key = nil
     end
 
-    it 'sends no pings and no events from the middleware that registered itself' do
+    def run_two_jobs(payload = job_payload)
+      result = middleware.call(nil, payload, 'critical') { :ok }
+      expect do
+        middleware.call(nil, payload, 'critical') { raise RuntimeError, 'stripe down' }
+      end.to raise_error(RuntimeError, 'stripe down')
+      result
+    end
+
+    it 'sends pings and no events from the middleware that registered itself' do
       Cronitor::Sidekiq.install!
       expect(chain.entries.map(&:klass)).to eq([Cronitor::Sidekiq::ServerMiddleware])
 
-      expect(middleware.call(nil, job_payload, 'critical') { :ok }).to eq(:ok)
-      expect do
-        middleware.call(nil, job_payload, 'critical') { raise RuntimeError, 'stripe down' }
-      end.to raise_error(RuntimeError, 'stripe down')
+      expect(run_two_jobs).to eq(:ok)
+
+      expect(ping_calls).to eq(
+        [%w[BillingWorker run], %w[BillingWorker complete], %w[BillingWorker run], %w[BillingWorker fail]]
+      )
+      expect(captured_events).to be_empty
+    end
+
+    it 'sends no pings with auto_discover_sidekiq = false, except for a worker with cronitor_enabled' do
+      Cronitor.auto_discover_sidekiq = false
+      Cronitor::Sidekiq.install!
+
+      expect(run_two_jobs).to eq(:ok)
+      expect(ping_calls).to be_empty
+
+      run_two_jobs(job_payload.merge('class' => 'ReportWorker', 'cronitor_enabled' => true))
+      expect(ping_calls).to eq(
+        [%w[ReportWorker run], %w[ReportWorker complete], %w[ReportWorker run], %w[ReportWorker fail]]
+      )
+    end
+
+    it 'sends no pings for a worker with cronitor_disabled' do
+      Cronitor::Sidekiq.install!
+
+      expect(run_two_jobs(job_payload.merge('cronitor_disabled' => true))).to eq(:ok)
 
       expect(ping_calls).to be_empty
-      expect(captured_events).to be_empty
+    end
+
+    it 'does not put the middleware in the chain with Cronitor::Sidekiq.auto_enable = false' do
+      Cronitor::Sidekiq.auto_enable = false
+      Cronitor::Sidekiq.install!
+
+      expect(chain.entries).to be_empty
+    end
+
+    it 'sends no pings when the middleware of the sidekiq-cronitor gem is in the chain' do
+      legacy = Class.new
+      legacy_module = Module.new
+      legacy_module.const_set(:ServerMiddleware, legacy)
+      Sidekiq.const_set(:Cronitor, legacy_module)
+      chain.add(legacy)
+      Cronitor::Sidekiq.install!
+      expect(chain.entries.map(&:klass)).to eq([legacy, Cronitor::Sidekiq::ServerMiddleware])
+
+      expect(run_two_jobs).to eq(:ok)
+
+      expect(ping_calls).to be_empty
     end
 
     it 'sends pings as soon as an ingest key is set' do

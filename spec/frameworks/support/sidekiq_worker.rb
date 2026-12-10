@@ -4,7 +4,30 @@
 # Sidekiq is all an application does; the middleware must register itself.
 require 'cronitor'
 
+# Stands in for the middleware of the sidekiq-cronitor gem: the same class name, and the same pings.
+if ENV['CRONITOR_SPEC_LEGACY_MIDDLEWARE'] == '1'
+  module Sidekiq
+    module Cronitor
+      class ServerMiddleware
+        def call(_worker, job_payload, _queue)
+          monitor = ::Cronitor::Monitor.new(job_payload['class'])
+          monitor.ping(state: 'run')
+          result = yield
+          monitor.ping(state: 'complete')
+          result
+        rescue StandardError => e
+          monitor.ping(state: 'fail', message: e.to_s)
+          raise
+        end
+      end
+    end
+  end
+end
+
 Sidekiq.configure_server do |config|
+  if ENV['CRONITOR_SPEC_LEGACY_MIDDLEWARE'] == '1'
+    config.server_middleware { |chain| chain.add Sidekiq::Cronitor::ServerMiddleware }
+  end
   if ENV['CRONITOR_SPEC_ADD_MIDDLEWARE'] == '1'
     config.server_middleware { |chain| chain.add Cronitor::Sidekiq::ServerMiddleware }
   end
