@@ -78,7 +78,7 @@ Cronitor.ingest_key = '<ingest_key>'                  # or CRONITOR_INGEST_KEY
 Cronitor.environment = 'production'                   # optional, or CRONITOR_ENVIRONMENT
 Cronitor.release = '5.4.0'                            # optional, or CRONITOR_RELEASE
 # Cronitor.project_root = Dir.pwd                     # optional; marks in-app frames and relative paths
-# Cronitor.include_local_variables = true             # optional; set false to disable local variable capture
+# Cronitor.include_local_variables = true             # optional; off by default, sends the local variables of the raising frame
 # Cronitor.breadcrumbs_logger = [:logger, :http]      # optional; set [] to disable automatic breadcrumbs
 # Cronitor.max_breadcrumbs = 100                      # optional; max breadcrumbs kept per scope
 ```
@@ -154,17 +154,17 @@ Set `Cronitor.breadcrumbs_logger = []` to disable automatic breadcrumbs.
 
 ### Local variables
 
-Local variables from the raising frame are captured by default when `Cronitor.ingest_key` is configured and attached to the top frame of the stack trace (up to 50 variables per frame, values inspected and cut to 256 characters). Sensitive variable names (such as passwords, secrets, tokens, API keys, cookies, sessions, cards, CVV/CVC, SSNs, and PINs) and values containing Luhn-valid 13-19 digit card numbers are replaced with `"[Filtered]"`. Local variables are the first field dropped if an event exceeds the size limit.
+Local variable capture is off by default: an event holds no local variables until you turn it on.
+
+```ruby
+Cronitor.include_local_variables = true
+```
+
+With it on and `Cronitor.ingest_key` configured, the local variables of the raising frame, which include the arguments of that method, are attached to the top frame of the stack trace (up to 50 variables per frame, values inspected and cut to 256 characters). These values leave your machine and are stored with the event, so turn it on only when the code that raises does not hold personal data in its local variables. Sensitive variable names (such as passwords, secrets, tokens, API keys, cookies, sessions, cards, CVV/CVC, SSNs, and PINs) and values containing Luhn-valid 13-19 digit card numbers are replaced with `"[Filtered]"`. Local variables are the first field dropped if an event exceeds the size limit.
 
 The value of a local variable is sent as text. Strings, numbers, symbols, times, arrays, hashes, sets, ranges and structs are sent with their content (arrays and hashes: the first 10 items, 3 levels deep). For any other object the SDK sends only the class name, for example `#<User>`. It does not read the instance variables of the object, so a model object in a local variable does not put its database row in the event. A string local such as `email = params[:email]` is sent as it is, unless its name is sensitive.
 
-Cost: the SDK reads the local variables in a `TracePoint` for `raise`. Every `raise` in the process pays for it, also when the exception is rescued and never reported. Measured on Ruby 3.3 without YJIT: about 7 microseconds for each `raise` with two simple locals, about 28 microseconds with 30 locals, and about 0.1 milliseconds when the frame holds large hashes and arrays (the SDK copies at most 300 values for each `raise`). Code that does not raise is not slowed. If your application raises and rescues exceptions at a high rate, disable local variable capture.
-
-To disable local variable capture:
-
-```ruby
-Cronitor.include_local_variables = false
-```
+Cost, with local variable capture on: the SDK reads the local variables in a `TracePoint` for `raise`. Every `raise` in the process pays for it, also when the exception is rescued and never reported. Measured on Ruby 3.3 without YJIT: about 7 microseconds for each `raise` with two simple locals, about 28 microseconds with 30 locals, and about 0.1 milliseconds when the frame holds large hashes and arrays (the SDK copies at most 300 values for each `raise`). Code that does not raise is not slowed. If your application raises and rescues exceptions at a high rate, leave local variable capture off. With it off the SDK installs no `TracePoint` for `raise`.
 
 ### Event size
 
@@ -425,7 +425,7 @@ Cronitor.ingest_url = 'https://eu.cronitor.link'
 Cronitor.release = '5.4.0' # or ENV['CRONITOR_RELEASE']
 Cronitor.capture_exceptions = true # default true; disables all automatic capture (Cronitor.job and at_exit) when false
 Cronitor.project_root = Dir.pwd # default Dir.pwd; used for in_app frames and relative filenames
-Cronitor.include_local_variables = true # default true; captures filtered local variables on raise
+Cronitor.include_local_variables = true # default false; sends the filtered local variables of the raising frame
 Cronitor.breadcrumbs_logger = [:logger, :http] # default [:logger, :http]; set [] to disable
 Cronitor.max_breadcrumbs = 100 # default 100
 

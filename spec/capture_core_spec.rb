@@ -529,6 +529,33 @@ RSpec.describe 'Cronitor core error capture' do
       expect(vars['non_luhn_number']).to eq('"4111-1111-1111-1112"')
     end
 
+    it 'is off by default' do
+      lib = File.expand_path('../lib', __dir__)
+      script = <<~RUBY
+        require 'cronitor'
+        Cronitor.logger = nil
+        Cronitor.ingest_key = '#{'0' * 32}'
+        sent = []
+        transport = Object.new
+        transport.define_singleton_method(:submit_event) { |event| sent << event; true }
+        transport.define_singleton_method(:flush) { |timeout: 2.0| true }
+        Cronitor::Ingest.set_transport(transport)
+        begin
+          order_note = 'value of a local variable'
+          raise "failed for \#{order_note.length}"
+        rescue StandardError => e
+          Cronitor.capture_exception(e)
+        end
+        frames = sent.first['exception']['values'].last['stacktrace']['frames']
+        print [Cronitor.include_local_variables, frames.any? { |frame| frame.key?('vars') },
+               Cronitor::LocalVariables.enabled?].inspect
+      RUBY
+      out, status = Open3.capture2e({ 'CRONITOR_INGEST_KEY' => nil }, RbConfig.ruby, '-I', lib, '-e', script)
+
+      expect(status).to be_success, out
+      expect(out).to eq('[false, false, false]')
+    end
+
     it 'omits locals when include_local_variables is false' do
       Cronitor.include_local_variables = false
 

@@ -123,7 +123,7 @@ module Cronitor
   self.project_root = Dir.pwd
   self.breadcrumbs_logger = DEFAULT_BREADCRUMBS_LOGGER.dup
   self.max_breadcrumbs = DEFAULT_MAX_BREADCRUMBS
-  self.include_local_variables = true
+  self.include_local_variables = false
   self.logger = Logger.new($stdout)
   logger.level = Logger::INFO
 
