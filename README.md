@@ -12,6 +12,7 @@ In this guide:
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
 - [Error Tracking](#error-tracking)
+- [Integrations](#integrations)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
 - [Upgrading to 6.0](#upgrading-to-60)
@@ -25,7 +26,7 @@ gem install cronitor
 
 ## Monitoring Background Jobs
 
-The `Cronitor#job` helper will send telemetry events before calling your block and after it exits. If your block raises an exception a `fail` event will be sent (and the exception re-raised).
+The `Cronitor#job` helper will send telemetry events before calling your block and after it exits. If your block raises an exception a `fail` event will be sent (and the exception re-raised). The `fail` event has the message of the exception, at most its last 1600 characters. URL credentials, values of credential-looking keys (`password=...`, `Authorization: Bearer ...`) and card numbers in it are replaced with `[Filtered]`; the Sidekiq and ActiveJob integrations do the same. A message that your code gives to `monitor.ping(message: ...)` is sent as it is.
 
 ```ruby
 require 'cronitor'
@@ -37,7 +38,7 @@ end
 ```
 
 ### Integrating with Sidekiq
-Cronitor provides a [separate library](https://github.com/cronitorio/cronitor-sidekiq) built with this SDK to make Sidekiq integration even easier.
+Sidekiq job monitoring and error capture are built directly into this gem. See [Sidekiq](#sidekiq) under Integrations below.
 
 
 ## Sending Telemetry Events
@@ -77,7 +78,13 @@ Cronitor.ingest_key = '<ingest_key>'                  # or CRONITOR_INGEST_KEY
 # Cronitor.ingest_url = 'https://eu.cronitor.link'    # optional, or CRONITOR_INGEST_URL
 Cronitor.environment = 'production'                   # optional, or CRONITOR_ENVIRONMENT
 Cronitor.release = '5.4.0'                            # optional, or CRONITOR_RELEASE
+# Cronitor.project_root = Dir.pwd                     # optional; marks in-app frames and relative paths
+# Cronitor.include_local_variables = true             # optional; off by default, sends the local variables of the raising frame
+# Cronitor.breadcrumbs_logger = [:logger, :http]      # optional; set [] to disable automatic breadcrumbs
+# Cronitor.max_breadcrumbs = 100                      # optional; max breadcrumbs kept per scope
 ```
+
+If `Cronitor.environment` is not set, error events fall back to `ENV['RAILS_ENV']` then `ENV['RACK_ENV']`. If `Cronitor.release` is not set, error events fall back to `HEROKU_BUILD_COMMIT`, `HEROKU_SLUG_COMMIT`, `KAMAL_VERSION`, a Capistrano `REVISION` file in `Cronitor.project_root`, or `.git/HEAD` in `Cronitor.project_root`. These fallbacks apply to error events only and do not modify `Cronitor.environment` or `Cronitor.release` for telemetry pings.
 
 ### Capturing exceptions and messages
 
@@ -91,6 +98,8 @@ rescue StandardError => e
     level: 'error',
     tags: { region: 'us-east-1' },
     extra: { batch: 42 },
+    user: { id: 'usr_123', email: 'ops@example.com' },
+    contexts: { import: { source: 'csv' } },
     fingerprint: ['import-orders', 'timeout']
   )
 end
@@ -100,6 +109,8 @@ Cronitor.capture_message(
   level: 'warning',
   tags: { host: 'worker-1' },
   extra: { mount: '/var' },
+  user: { id: 'usr_123' },
+  contexts: { disk: { device: '/dev/nvme0n1' } },
   fingerprint: 'disk-space-warning'
 )
 
@@ -109,7 +120,85 @@ monitor.capture_exception # inside a rescue block, defaults to the current excep
 monitor.capture_message('Import finished with warnings', level: 'warning')
 ```
 
-`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a String or an Array of strings for custom grouping; it is cut to 32 parts of 1024 characters each. Release, environment, and hostname are cut to 255 characters.
+`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, OS and Ruby runtime contexts, hostname, release, and environment. `Cronitor.project_root` (default `Dir.pwd`) determines which stack frames are marked `in_app` and reported relative to your project root: a frame is `in_app` when its file is under `Cronitor.project_root`, except files under `vendor/`, files of gems and files of the Ruby installation. Cronitor groups errors by their `in_app` frames first, so set `Cronitor.project_root` when the process does not start in the project directory. `fingerprint` accepts a String or an Array of strings for custom grouping; it is cut to 32 parts of 1024 characters each. Release, environment, and hostname are cut to 255 characters.
+
+### Scope and breadcrumbs
+
+Attach user details, tags, contexts, extra data, and breadcrumbs globally or inside an isolated `with_scope` block (propagated across fibers and threads spawned inside the block on Ruby 3.2+, and thread-local on older Rubies):
+
+```ruby
+Cronitor.set_tag(:service, 'billing')
+Cronitor.set_tags(region: 'us-east-1')
+Cronitor.set_context(:deployment, { cluster: 'prod-1' })
+Cronitor.set_extra(:worker_pid, Process.pid)
+
+Cronitor.with_scope do |scope|
+  Cronitor.set_user(id: 'usr_42', email: 'jane@example.com')
+  Cronitor.set_tag(:request_id, 'req_abc')
+  Cronitor.add_breadcrumb('Charging order', category: 'billing', level: 'info', data: { order_id: 99 })
+  scope.transaction = 'OrdersController#charge'
+  Cronitor.capture_message('Order processed')
+end
+
+Cronitor.clear_breadcrumbs
+```
+
+Events merge global scope, then the active isolated scope, then per-call keyword arguments (per-call wins). `Cronitor.scope` returns the current scope object.
+
+Cost on Ruby 3.1 and older: these versions have no fiber storage. While a `with_scope` block or a `Cronitor.job` block (with `Cronitor.ingest_key` set) is open in any thread, the SDK runs a process-wide `TracePoint` for fiber switches, so that two fibers of one thread do not share a scope. Every fiber switch in the process is slower during that time, also in other threads. Measured on Ruby 3.1.6: 200,000 calls of `Enumerator#next` take 56 ms with no open scope and 358 ms inside `with_scope`. Ruby 3.2 and later do not have this cost.
+
+Automatic breadcrumbs are enabled by default (`Cronitor.breadcrumbs_logger = [:logger, :http]`) whenever `Cronitor.ingest_key` is set, keeping up to `Cronitor.max_breadcrumbs` (100) entries per scope:
+- `:logger` records stdlib `Logger` entries at or above the logger's level (skipping `Cronitor.logger`). A breadcrumb keeps the first 8 KB of a message. The SDK reads and scrubs only the first 9 KB of a log message, so a long log line costs about the same as a 9 KB line (about 1.5 ms).
+- `:http` records `Net::HTTP` requests with method, URL (without query strings or userinfo), and status code (skipping requests to Cronitor's own hosts).
+
+Set `Cronitor.breadcrumbs_logger = []` to disable automatic breadcrumbs.
+
+### Changing or dropping events
+
+`Cronitor.before_send` takes a callable. The SDK calls it once for every event, after its own filters and before the event is cut to size and sent. It gets the event (a Hash with String keys) and a hint. The hint holds the exception object under `:exception` for an exception event, and it is empty for a message. Return the event to send it, or `nil` to drop it.
+
+```ruby
+Cronitor.before_send = lambda do |event, hint|
+  next nil if hint[:exception].is_a?(Orders::Cancelled)   # drop the event
+
+  event['user']&.delete('email')                           # remove a field
+  event
+end
+```
+
+If the hook raises, the event is dropped and a warning is logged: a hook that removes data and fails never lets the event out as it was. A return value that is not a Hash and not `nil` also drops the event, with a warning. The hook runs on the thread that captures the event, and it does not run for telemetry pings.
+
+### Local variables
+
+Local variable capture is off by default: an event holds no local variables until you turn it on.
+
+```ruby
+Cronitor.include_local_variables = true
+```
+
+With it on and `Cronitor.ingest_key` configured, the local variables of the raising frame, which include the arguments of that method, are attached to the top frame of the stack trace (up to 50 variables per frame, values inspected and cut to 256 characters). These values leave your machine and are stored with the event, so turn it on only when the code that raises does not hold personal data in its local variables. Sensitive variable names (such as passwords, secrets, tokens, API keys, cookies, sessions, cards, CVV/CVC, SSNs, and PINs) and values containing Luhn-valid 13-19 digit card numbers are replaced with `"[Filtered]"`. Local variables are the first field dropped if an event exceeds the size limit.
+
+The value of a local variable is sent as text. Strings, numbers, symbols, times, arrays, hashes, sets, ranges and structs are sent with their content (arrays and hashes: the first 10 items, 3 levels deep). For any other object the SDK sends only the class name, for example `#<User>`. It does not read the instance variables of the object, so a model object in a local variable does not put its database row in the event. A string local such as `email = params[:email]` is sent as it is, unless its name is sensitive.
+
+Cost, with local variable capture on: the SDK reads the local variables in a `TracePoint` for `raise`. Every `raise` in the process pays for it, also when the exception is rescued and never reported. Measured on Ruby 3.3 without YJIT: about 7 microseconds for each `raise` with two simple locals, about 28 microseconds with 30 locals, and about 0.1 milliseconds when the frame holds large hashes and arrays (the SDK copies at most 300 values for each `raise`). Code that does not raise is not slowed. If your application raises and rescues exceptions at a high rate, leave local variable capture off. With it off the SDK installs no `TracePoint` for `raise`.
+
+### Event size
+
+An event is at most 200 KB of JSON. Cronitor does not store a larger event, and the HTTP response does not report that. When an event is over the limit, the SDK removes data in this order until the event fits:
+
+1. local variables
+2. breadcrumbs
+3. source context lines around each frame
+4. `extra`
+5. all but the last 20 frames of each exception
+6. request data
+7. contexts
+
+The event then has an `extra._trimmed` entry that names what was removed, for example `local variables dropped; breadcrumbs dropped: event over 200 KB`. If the event is still over the limit after step 7, the SDK does not send it and logs a warning.
+
+### Process exit and unhandled exceptions
+
+Uncaught exceptions that terminate the Ruby process (excluding `SystemExit`, `Interrupt`, and `SignalException`) are captured automatically at exit with level `fatal` and mechanism `at_exit`, unless already captured or `Cronitor.capture_exceptions` is `false`.
 
 Queued events are flushed automatically at process exit. Call `Cronitor.flush(timeout: 2.0)` to flush earlier, for example at the end of a short-lived worker or serverless handler.
 
@@ -128,9 +217,11 @@ Process.wait(pid)
 
 When a block passed to `Cronitor.job` raises an exception, Cronitor sends a best-effort `fail` ping, captures an unhandled exception event (when `Cronitor.ingest_key` is configured and auto-capture is enabled) bound to the same monitor key and series, and continues to re-raise the original exception.
 
+When `Cronitor.ingest_key` is set, the block runs in its own scope, like a `with_scope` block. User details, tags, contexts, extra data and breadcrumbs that the block sets are on the events of that job only. They are not on the events of the next job or on later events of the same thread.
+
 An exception that was already sent, by `capture_exception` inside the block or by a nested `Cronitor.job`, is not sent a second time. Nested jobs send one event, bound to the innermost job.
 
-Auto-capture defaults to `true`. Turn it off globally or per call:
+Auto-capture defaults to `true`. Setting `Cronitor.capture_exceptions = false` disables all automatic capture (`Cronitor.job` and `at_exit`), or you can opt out per `Cronitor.job` call:
 
 ```ruby
 Cronitor.capture_exceptions = false
@@ -170,6 +261,148 @@ group.update(status: 'resolved', env: 'production')
 events = group.events(env: 'production', limit: 25)
 event = group.event(events['data'].first['event_id'])
 ```
+
+## Integrations
+
+Framework integrations are built into the `cronitor` gem with no extra runtime dependencies. Error capture runs whenever `Cronitor.ingest_key` is configured (and `Cronitor.capture_exceptions` is `true`); integrations never raise into your application.
+
+### Rack
+
+Add `Cronitor::Rack::CaptureExceptions` to your Rack middleware stack:
+
+```ruby
+require 'cronitor'
+require 'cronitor/rack'
+
+Cronitor.ingest_key = '<ingest_key>'
+
+use Cronitor::Rack::CaptureExceptions
+```
+
+Each request runs in an isolated `Cronitor.with_scope` with `scope.request` (URL without query string, HTTP method, query string with filtered values, headers, and `SERVER_NAME`/`SERVER_PORT`) and `scope.transaction` set to the request path. Unhandled exceptions — as well as exceptions stored in `env['rack.exception']` or `env['sinatra.error']` on 5xx responses — are captured with mechanism `rack` and re-raised.
+
+By default `Cronitor.send_default_pii` is `false`:
+- Cookies, client IPs, `X-Forwarded-For` / `X-Real-IP` headers, and `user.ip_address` are omitted.
+- The request body is not read and not sent. The `Content-Type` and `Content-Length` headers are sent.
+- Job arguments are not sent. The event has the types of the arguments instead, for example `["String", "Integer", "Hash(2)"]` in `contexts['active_job']['argument_types']` or `contexts['sidekiq']['arg_types']`.
+- The request parameters in a Rails `Parameters: {...}` log line are replaced with `"[Filtered]"`.
+- The SDK sets no user data by itself. `Cronitor.set_user` sends what your code gives it.
+- `Cookie`, `Authorization`, and `Set-Cookie` header names are kept with values replaced by `"[Filtered]"`.
+- Credential-looking keys in query strings, request bodies, and headers (`password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `session`, `csrf`, `card`, `cvv`, etc.) are always replaced with `"[Filtered]"`. Short words such as `auth`, `pin`, `card`, `pass`, `otp`, and `salt` must be a complete part of the key: `pin`, `user_pin`, and `pinCode` are replaced, `pinned` and `author` are not.
+- The same key names are checked in the data that your code gives to the SDK: a tag, a key at any depth of `extra` or of a context, and a key at any depth of the `data` of a breadcrumb. `Cronitor.capture_message('x', extra: { password: 'p' })` sends `"password": "[Filtered]"`. The user that you set is sent as you give it.
+- Query values are not sent. Every query parameter keeps its name and its value is replaced: `?page=2&q=jane` is sent as `page=[Filtered]&q=[Filtered]`. A parameter without a value (`?debug`) is sent as it is. This covers `request.query_string`, URLs in request headers such as `Referer`, the Rails `Started ...` log breadcrumb and the path of the `process_action.action_controller` breadcrumb. An `:http` breadcrumb of an outbound request has no query string with both settings.
+- With `send_default_pii = true` the query values are sent, but in a query string the parameters named `code`, `otp`, `pin` and `ssn` are also replaced, for example the `code` of an OAuth callback. This covers `request.query_string`, URLs in request headers, the Rails `Started ...` log breadcrumb and the path of the `process_action.action_controller` breadcrumb. A key named `code` in other data, for example in `extra`, is not replaced.
+
+Set `Cronitor.send_default_pii = true` to include cookies, to send the values of query parameters, to populate `user.ip_address` from `X-Forwarded-For` / `REMOTE_ADDR` when not already set on the scope, and to send request bodies (parsed form-urlencoded or JSON bodies under 10 KB, always rewound) and job arguments. Values of credential-looking keys are replaced with `"[Filtered]"` in both.
+
+Data that is sent with both settings, because the SDK cannot know if it is personal:
+- The SQL text of `sql.active_record` breadcrumbs in Rails, without its values. Bound values are not sent, and every string or numeric literal in the text is replaced with `?`: `WHERE email = 'jane@example.com' LIMIT 10` is sent as `WHERE email = ? LIMIT ?`. Table names, column names, keywords and placeholders are sent. A string in double quotes is sent only when it reads like a name (`"users"`), so on MySQL a one-word string in double quotes (`name = "jane"`) is sent; write string values in single quotes or bind them. When a string has a backslash before a quote (`'O\'Brien'`), the text stops after that string, because MySQL and PostgreSQL end it in different places.
+- Local variables of the frame that raised (see [Local variables](#local-variables)). A job argument or a request parameter that the method holds in a local variable, for example the `email` parameter of `perform(email)`, is sent as the value of that local variable. Set `Cronitor.include_local_variables = false` to send no local variables.
+- The other text of your log lines that become breadcrumbs. Set `Cronitor.breadcrumbs_logger = [:http]` to record no log lines.
+
+Log lines that become breadcrumbs, the message of an exception and the text of `capture_message` are scrubbed with both settings: URL credentials, values of credential-looking keys, and card numbers are replaced with `"[Filtered]"`. The exception object in your application is not changed. With `send_default_pii = false` the SDK also replaces every e-mail address and every IPv4 or IPv6 address in a log line that becomes a breadcrumb, and removes the arguments of an ActiveJob log line. This is done only for log lines: the message of an exception, the text of `capture_message`, tags, `extra` and the user are sent as your code gives them. A number with four parts such as `120.0.0.0` is read as an IP address. A name, a street address or a phone number in a log line is not recognized and is sent.
+
+### Sinatra
+
+Sinatra integrates through the Rack middleware:
+
+```ruby
+require 'sinatra/base'
+require 'cronitor'
+require 'cronitor/rack'
+
+Cronitor.ingest_key = '<ingest_key>'
+
+class App < Sinatra::Base
+  use Cronitor::Rack::CaptureExceptions
+
+  post '/orders/:id/charge' do
+    charge_order(params[:id])
+  end
+end
+```
+
+When Sinatra matches a route (`env['sinatra.route']`), `transaction` is the route pattern (for example `"/orders/:id/charge"`). This holds for an unhandled error and for `Cronitor.capture_message` or `Cronitor.capture_exception` inside the route. An event that is captured before Sinatra matches a route (for example in a `before` filter), or in a Rack application without a router, has the request path as `transaction`. A transaction that your code sets on the scope is kept. Both raised exceptions and 5xx errors caught by Sinatra (`env['sinatra.error']`) are captured.
+
+### Rails
+
+When `Rails` is loaded, `Cronitor::Railtie` is registered automatically (or you can `require 'cronitor/rails'` explicitly):
+
+```ruby
+# config/initializers/cronitor.rb
+Cronitor.ingest_key = ENV['CRONITOR_INGEST_KEY']
+# Cronitor.send_default_pii = false
+# Cronitor.rails_error_subscriber = true
+# Cronitor.excluded_exceptions += ['MyApp::NotFoundError']
+```
+
+What the Railtie configures:
+- **Middleware**: wraps requests in `Cronitor.with_scope` after `ActionDispatch::RequestId` and intercepts rescued exceptions after `ActionDispatch::DebugExceptions` (also reading `env['action_dispatch.exception']`), capturing with mechanism `rails` and `transaction` set to `"Controller#action"`. An error raised while rendering a view gives one event, for the exception that `ActionView::Template::Error` wraps (for example `KeyError`), on every supported Rails version.
+- **4xx filtering**: `Cronitor::Railtie` appends `Cronitor::RAILS_DEFAULT_EXCLUDED_EXCEPTIONS` (`ActionController::RoutingError`, `ActiveRecord::RecordNotFound`, etc.) to `Cronitor.excluded_exceptions` unless it was assigned explicitly, and HTTP requests also skip exceptions whose `ActionDispatch::ExceptionWrapper.status_code_for_exception` (after unwrapping `ActionView::Template::Error`) is 4xx. Use `Cronitor.excluded_exceptions += [...]` or `.delete(...)` to customize without dropping the Rails defaults. The list also holds `ActionDispatch::RemoteIp::IpSpoofAttackError`: Rails raises it when the `Client-Ip` and `X-Forwarded-For` headers of a request disagree, any client can cause it, and its message holds the addresses from those headers. If you assign `Cronitor.excluded_exceptions` yourself, keep this class in your list unless you want those addresses in an event.
+- **Parameter filtering**: filters request query strings and, with `send_default_pii = true`, request bodies and ActiveJob arguments through `Rails.application.config.filter_parameters` (`ActiveSupport::ParameterFilter`) in addition to Cronitor's default denylist.
+- **Breadcrumbs**: subscribes to `ActiveSupport::Notifications` for `process_action.action_controller`, `sql.active_record` (SQL without binds, skipping `SCHEMA`), `perform.active_job`, and `render_template.action_view` (paths relative to `Rails.root`), capped by `Cronitor.max_breadcrumbs`. On Rails 7.0, lines written to `Rails.logger` do not become breadcrumbs: `ActiveSupport::Logger` 7.0 has its own `add` method (in `ActiveSupport::LoggerThreadSafeLevel`) that does not call `Logger#add` of the standard library, where the SDK records log lines. Rails 7.1 and later record them. The breadcrumbs from `ActiveSupport::Notifications` are the same on all versions.
+- **`Rails.error` subscriber (Rails 7.0+)**: enabled by default. Reports from `Rails.error.handle`, `Rails.error.record`, and `Rails.error.report` are captured with their `handled` flag, `severity` mapped to event `level`, and `context` attached as `contexts['rails.error']`. Cache-store noise (`*.active_support`) and exceptions already captured by middleware or ActiveJob are skipped. Set `Cronitor.rails_error_subscriber = false` to opt out.
+- **Defaults**: `Cronitor.project_root` defaults to `Rails.root.to_s` (unless explicitly set) and error event `environment` defaults to `Rails.env`. `Cronitor.logger` is left unchanged.
+
+### ActiveJob
+
+In Rails, `Cronitor::Railtie` instruments `ActiveJob::Base` automatically for all jobs:
+- Every execution runs in `Cronitor.with_scope` with `transaction` set to the job class name, `contexts['active_job']` (`job_class`, `job_id`, `provider_job_id`, `queue_name`, `executions`, `enqueued_at`, and `argument_types`, or filtered/truncated `arguments` with `send_default_pii = true`), and tags `job_id`, `queue`, and `provider_job_id`.
+- Exceptions escaping `perform` are captured with mechanism `active_job` and re-raised. When a job runs on the Sidekiq adapter and `Cronitor::Sidekiq` is active, ActiveJob skips duplicate capture so only one event is sent.
+
+To also send Cronitor job monitoring pings (`run` / `complete` / `fail`) and link error events with `cronitor.monitor` and `cronitor.series` tags, include the `Cronitor::ActiveJob` concern (replacing the standalone `cronitor_activejob` gem):
+
+```ruby
+class ChargeOrderJob < ApplicationJob
+  include Cronitor::ActiveJob
+  cronitor_key 'charge-order' # optional; defaults to class name
+  # cronitor_disabled true    # optional; disables pings for this job
+
+  def perform(order_id)
+    # ...
+  end
+end
+```
+
+Jobs that do not include `Cronitor::ActiveJob` still receive automatic error capture without sending monitor pings.
+
+### Rake
+
+When `Rake` is loaded (in Rails via `rake_tasks` or standalone via `require 'cronitor/rake'`), exceptions escaping a Rake task are captured with mechanism `rake`, and with `transaction` and the `rake_task` tag set to the name of the task that raised (without task arguments), then flushed before Rake exits (without double-capturing in the `at_exit` hook).
+
+### Sidekiq
+
+Sidekiq monitoring and error capture are built into `cronitor` as `Cronitor::Sidekiq` (supporting Sidekiq 6.5 through 8.x):
+
+- **Auto-registration**: when `Sidekiq` is loaded (before `cronitor`, via Rails, or via `require 'cronitor/sidekiq'`), `Cronitor::Sidekiq::ServerMiddleware` is registered automatically in `Sidekiq.configure_server`. Set `Cronitor::Sidekiq.auto_enable = false` before Sidekiq starts to keep the middleware out of the chain (then there are no pings and no error events from Sidekiq jobs), or add the middleware manually (Sidekiq deduplicates by class).
+- **Error capture**: independent of job monitoring. Whenever `Cronitor.ingest_key` is set, every failed job attempt is captured in an isolated `Cronitor.with_scope` with mechanism `sidekiq`, `transaction` `"Sidekiq/<Class>"` (using the wrapped ActiveJob class name when present), `contexts['sidekiq']` (with `arg_types`, or filtered/truncated `args` with `send_default_pii = true`), and tags `jid` and `queue` — even if `Cronitor.api_key` is unset or `cronitor_disabled: true`.
+- **Job monitoring**: when `Cronitor.api_key` is set, the middleware sends `run`, `complete`, and `fail` telemetry pings for every job of every worker class, and Cronitor creates a monitor for each worker class. This needs no ingest key and no setup. To stop it:
+  - Set `Cronitor.auto_discover_sidekiq = false` (or `CRONITOR_AUTO_DISCOVER_SIDEKIQ=false`). No worker class is then monitored, unless it has `sidekiq_options cronitor_enabled: true`.
+  - Or set `sidekiq_options cronitor_disabled: true` in a worker class to leave out that class only.
+
+  `sidekiq_options cronitor_key: 'my-key'` sets the key of the monitor; the default is the name of the worker class. For monitored jobs, captured errors carry `cronitor.monitor` and `cronitor.series` tags linking them to the monitor run. The message of a `fail` ping is the message of the exception, with secrets replaced as described in [Monitoring Background Jobs](#monitoring-background-jobs).
+
+```ruby
+class BillingWorker
+  include Sidekiq::Job
+  sidekiq_options cronitor_key: 'billing-worker'
+  # sidekiq_options cronitor_disabled: true
+  # sidekiq_options cronitor_enabled: true # when Cronitor.auto_discover_sidekiq = false
+
+  def perform(account_id)
+    # ...
+  end
+end
+```
+
+For Sidekiq Enterprise Periodic Jobs or `sidekiq-scheduler`, schedule syncing is available at:
+
+```ruby
+Cronitor::Sidekiq::PeriodicJobs.sync_schedule!
+Cronitor::Sidekiq::SidekiqScheduler.sync_schedule!
+```
+
+**Migrating from `sidekiq-cronitor`**: remove `gem 'sidekiq-cronitor'` from your `Gemfile` and remove the manual `Sidekiq::Cronitor::ServerMiddleware` registration: the middleware that `cronitor` registers sends the pings (same `sidekiq_options` and `Cronitor.auto_discover_sidekiq` behavior). You can keep `sidekiq-cronitor` for a time. While `Sidekiq::Cronitor::ServerMiddleware` is in the chain, it sends the pings and `Cronitor::Sidekiq::ServerMiddleware` sends none, so no ping is sent two times; an error event then has the `cronitor.monitor` tag but no `cronitor.series` tag.
 
 ## Configuring Monitors
 
@@ -348,7 +581,18 @@ Cronitor.ingest_key = '<ingest_key>' # or ENV['CRONITOR_INGEST_KEY']
 # host for telemetry pings and error events, defaults to https://cronitor.link, or ENV['CRONITOR_INGEST_URL']
 Cronitor.ingest_url = 'https://eu.cronitor.link'
 Cronitor.release = '5.4.0' # or ENV['CRONITOR_RELEASE']
-Cronitor.capture_exceptions = true # default true; controls Cronitor.job auto-capture
+Cronitor.capture_exceptions = true # default true; disables all automatic capture (Cronitor.job and at_exit) when false
+Cronitor.project_root = Dir.pwd # default Dir.pwd; used for in_app frames and relative filenames
+Cronitor.include_local_variables = true # default false; sends the filtered local variables of the raising frame
+Cronitor.breadcrumbs_logger = [:logger, :http] # default [:logger, :http]; set [] to disable
+Cronitor.max_breadcrumbs = 100 # default 100
+Cronitor.send_default_pii = false # default false; omits cookies, client IPs, and user.ip_address
+# class names skipped by integrations; DEFAULT_EXCLUDED_EXCEPTIONS holds only Sidekiq control-flow exceptions
+# (in Rails, Cronitor::Railtie appends RAILS_DEFAULT_EXCLUDED_EXCEPTIONS unless excluded_exceptions= is set,
+# and HTTP requests also skip 4xx responses via ActionDispatch::ExceptionWrapper)
+Cronitor.excluded_exceptions += ['MyApp::NotFoundError']
+Cronitor.rails_error_subscriber = true # default true; set false to disable Rails.error subscription
+Cronitor.before_send = ->(event, hint) { event } # default nil; change an event, or return nil to drop it
 
 # seconds allowed for calls to the Cronitor REST API
 Cronitor.timeout = 20 # defaults to 10 can also be set with ENV['CRONITOR_TIMEOUT']
@@ -365,6 +609,8 @@ Version 6.0 adds error tracking and changes these existing behaviors:
 - **`Cronitor.ping_timeout` and `CRONITOR_PING_TIMEOUT` are renamed** to `Cronitor.ingest_timeout` and `CRONITOR_INGEST_TIMEOUT`. The value is in seconds, defaults to 5, and applies to pings and error events. Calling `Cronitor.ping_timeout=` raises `NoMethodError`. A `CRONITOR_PING_TIMEOUT` variable left in the environment is ignored and logs one warning. `Cronitor.timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API.
 - **`Cronitor.job` returns the value of its block.** It used to return the result of the `complete` ping (`true` or `false`). If you checked that return value, call `Cronitor::Monitor#ping` yourself.
 - **Timeouts set through the environment take effect.** `CRONITOR_TIMEOUT` and `CRONITOR_PING_TIMEOUT` used to be kept as Strings, which the HTTP client ignored (requests ran with its 60 second default), and `Cronitor.apply_config` raised with `CRONITOR_TIMEOUT` set. `Cronitor.timeout` and `Cronitor.ingest_timeout` now always return a positive number and fall back to their defaults (10 and 5 seconds) for any other value.
+
+- **Sidekiq jobs are monitored without the `sidekiq-cronitor` gem.** When Sidekiq is loaded and `Cronitor.api_key` is set, `cronitor` adds its own middleware to the Sidekiq server. Every job of every worker class then sends `run`, `complete` and `fail` pings, and each worker class becomes a monitor in your Cronitor account. In earlier versions this happened only with the `sidekiq-cronitor` gem. To opt out, set `Cronitor.auto_discover_sidekiq = false` (or `CRONITOR_AUTO_DISCOVER_SIDEKIQ=false`): no worker class is monitored unless it has `sidekiq_options cronitor_enabled: true`. To leave out one worker class, give it `sidekiq_options cronitor_disabled: true`. To keep the middleware out of the chain, set `Cronitor::Sidekiq.auto_enable = false` before Sidekiq starts. If the `sidekiq-cronitor` middleware is in the chain, it sends the pings and `cronitor` sends none (see [Sidekiq](#sidekiq)).
 
 Nothing else changes until you set `Cronitor.ingest_key` (`CRONITOR_INGEST_KEY`): without it no error events are sent and no background thread is started.
 

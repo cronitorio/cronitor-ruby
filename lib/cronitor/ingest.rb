@@ -11,9 +11,18 @@ module Cronitor
     MAX_QUEUE_SIZE = 1000
     MAX_RETRY_AFTER = 60.0
     ATEXIT_FLUSH_TIMEOUT = 2.0
-    MAX_EVENT_BYTES = 900 * 1024
+    # 200 KB of event JSON. The server puts an event in one 240 KiB queue message. It drops an event that
+    # does not fit and still answers HTTP 200.
+    MAX_EVENT_BYTES = 200_000
     TRIMMED_FRAMES = 20
     EVENT_CONTENT_TYPE = 'application/json'
+    # The SDK uses the status and the headers of an answer to an envelope or a ping, not the body.
+    MAX_INSPECT_DEPTH = 100
+    MAX_INSPECT_NODES = 10_000
+    MAX_RESPONSE_BYTES = 16 * 1024
+
+    class ResponseTooLarge < StandardError; end
+    StatusResponse = Struct.new(:code, :headers)
 
     @start_lock = Mutex.new
     @atexit_registered = false
@@ -98,6 +107,8 @@ module Cronitor
         io.string
       end
 
+      # The event as JSON, trimmed to MAX_EVENT_BYTES. Returns nil when the event is over the limit
+      # after every trim: the server would drop it.
       def event_bytes(event)
         payload = json_bytes(event)
         return payload if payload.bytesize <= MAX_EVENT_BYTES
@@ -110,15 +121,15 @@ module Cronitor
 
             dropped << note
             extra = copy['extra'].is_a?(Hash) ? copy['extra'].dup : {}
-            extra['_trimmed'] = "#{dropped.join('; ')}: event over #{MAX_EVENT_BYTES / 1024} KB"
+            extra['_trimmed'] = "#{dropped.join('; ')}: event over #{MAX_EVENT_BYTES / 1000} KB"
             copy['extra'] = extra
             payload = json_bytes(copy)
-            break if payload.bytesize <= MAX_EVENT_BYTES
+            return payload if payload.bytesize <= MAX_EVENT_BYTES
           end
         rescue StandardError => e
-          Cronitor.logger&.warn("Cronitor could not trim an oversized event: #{e}")
+          Cronitor.log_internal(:warn, "Cronitor could not trim an oversized event: #{e}")
         end
-        payload
+        nil
       end
 
       def event_envelope(payload, event_id, sent_at: nil, dsn: nil)
@@ -130,6 +141,21 @@ module Cronitor
         headers['dsn'] = dsn if dsn && !dsn.empty?
         item = { 'type' => 'event', 'content_type' => EVENT_CONTENT_TYPE }
         serialize_envelope(headers, [[item, payload]])
+      end
+
+      # Sends a request and reads at most MAX_RESPONSE_BYTES of the answer body (counted after gzip is
+      # inflated). A longer body is not read: the connection is closed, and the caller gets the status
+      # and the headers.
+      def bounded_request(method, url, options)
+        read = 0
+        http_response = nil
+        HTTParty.public_send(method, url, options.merge(stream_body: true)) do |fragment|
+          http_response = fragment.http_response if fragment.respond_to?(:http_response)
+          read += fragment.bytesize
+          raise ResponseTooLarge if read > MAX_RESPONSE_BYTES
+        end
+      rescue ResponseTooLarge
+        status_response(http_response)
       end
 
       def get_transport
@@ -147,9 +173,11 @@ module Cronitor
       end
 
       def flush(timeout: 2.0)
+        return true if @transport.nil?
+
         get_transport.flush(timeout: timeout)
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor flush failed: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor flush failed: #{e}")
         false
       end
 
@@ -164,6 +192,14 @@ module Cronitor
 
       private
 
+      def status_response(http_response)
+        return nil if http_response.nil?
+
+        headers = {}
+        http_response.each_header { |name, value| headers[name] = value }
+        StatusResponse.new(http_response.code.to_i, headers)
+      end
+
       def json_safe(value, depth = 0, seen = {}.compare_by_identity)
         case value
         when Float
@@ -173,7 +209,7 @@ module Cronitor
         when Integer, TrueClass, FalseClass, NilClass
           value
         when Hash
-          return safe_inspect(value) if depth >= 10 || seen[value]
+          return safe_inspect(value) if depth >= 25 || seen[value]
 
           next_seen = seen.dup
           next_seen[value] = true
@@ -183,7 +219,7 @@ module Cronitor
           end
           result
         when Array
-          return safe_inspect(value) if depth >= 10 || seen[value]
+          return safe_inspect(value) if depth >= 25 || seen[value]
 
           next_seen = seen.dup
           next_seen[value] = true
@@ -199,11 +235,42 @@ module Cronitor
         str.to_s.b.encode('UTF-8', 'BINARY', invalid: :replace, undef: :replace, replace: '?')
       end
 
+      # inspect of a very deep Array or Hash overflows the stack. Most Ruby versions then raise
+      # SystemStackError, which is not a StandardError. Ruby 2.7 and 3.0 end the process with an error
+      # that no rescue catches, so the depth is looked at first.
       def safe_inspect(value)
-        value.is_a?(Symbol) ? value.to_s : value.inspect
-      rescue StandardError
+        return value.to_s if value.is_a?(Symbol)
+        return "<unrepresentable #{value.class.name}>" if too_deep?(value)
+
+        value.inspect
+      rescue StandardError, SystemStackError
         "<unrepresentable #{value.class.name}>"
       end
+
+      # True for an Array or a Hash that is nested deeper than inspect can read, or that is too large
+      # to look through. It walks the value with a list, not with recursion.
+      def too_deep?(value)
+        return false unless value.is_a?(Array) || value.is_a?(Hash)
+
+        seen = {}.compare_by_identity
+        pending = [[value, 1]]
+        until pending.empty?
+          item, depth = pending.pop
+          next if seen[item]
+          return true if depth > MAX_INSPECT_DEPTH || seen.size >= MAX_INSPECT_NODES
+
+          seen[item] = true
+          (item.is_a?(Hash) ? item.keys + item.values : item).each do |child|
+            pending << [child, depth + 1] if child.is_a?(Array) || child.is_a?(Hash)
+          end
+        end
+        false
+      rescue StandardError
+        true
+      end
+
+      # Capture and Scope use these as well.
+      public :safe_inspect, :too_deep?
 
       def own_frames(event)
         exception = event['exception']
@@ -229,6 +296,26 @@ module Cronitor
         end
         event['exception'] = exception.merge('values' => values) unless values.empty?
         frame_lists
+      end
+
+      def drop_local_vars(event)
+        dropped = false
+        own_frames(event).each do |frames|
+          frames.each do |frame|
+            next unless frame.is_a?(Hash) && frame.key?('vars')
+
+            frame.delete('vars')
+            dropped = true
+          end
+        end
+        dropped
+      end
+
+      def drop_breadcrumbs(event)
+        return false unless event.key?('breadcrumbs')
+
+        event.delete('breadcrumbs')
+        true
       end
 
       def drop_source_context(event)
@@ -268,11 +355,22 @@ module Cronitor
         cut
       end
 
+      def drop_key(event, key)
+        return false unless event.key?(key)
+
+        event.delete(key)
+        true
+      end
+
       def event_trims
         [
+          ['local variables dropped', method(:drop_local_vars)],
+          ['breadcrumbs dropped', method(:drop_breadcrumbs)],
           ['source context dropped', method(:drop_source_context)],
           ['extra dropped', method(:drop_extra)],
-          ["frames cut to the last #{TRIMMED_FRAMES} per exception", method(:keep_last_frames)]
+          ["frames cut to the last #{TRIMMED_FRAMES} per exception", method(:keep_last_frames)],
+          ['request dropped', ->(event) { drop_key(event, 'request') }],
+          ['contexts dropped', ->(event) { drop_key(event, 'contexts') }]
         ]
       end
     end
@@ -320,6 +418,7 @@ module Cronitor
         @reported_invalid_key = false
         @reported_rejected_key = false
         @reported_send_failure = false
+        @reported_oversized_event = false
         @dropped = 0
       end
 
@@ -328,7 +427,13 @@ module Cronitor
         return false if resolved.nil?
 
         ingest_key, url, public_dsn = resolved
-        enqueue([:event, url, ingest_key, public_dsn, event['event_id'], Ingest.event_bytes(event)])
+        payload = Ingest.event_bytes(event)
+        if payload.nil?
+          report_oversized_event
+          return false
+        end
+
+        enqueue([:event, url, ingest_key, public_dsn, event['event_id'], payload])
       end
 
       def flush(timeout: 2.0)
@@ -352,7 +457,8 @@ module Cronitor
         if Cronitor.ingest_key.nil? || Cronitor.ingest_key.to_s.strip.empty?
           unless @reported_missing_key
             @reported_missing_key = true
-            Cronitor.logger&.error(
+            Cronitor.log_internal(
+              :error,
               'No ingest_key detected. Set Cronitor.ingest_key to capture exceptions and messages.'
             )
           end
@@ -362,7 +468,7 @@ module Cronitor
         parsed = Ingest.credentials_from_key(Cronitor.ingest_key, Cronitor.ingest_url)
         if parsed.nil? && !@reported_invalid_key
           @reported_invalid_key = true
-          Cronitor.logger&.error('Invalid Cronitor.ingest_key or Cronitor.ingest_url.')
+          Cronitor.log_internal(:error, 'Invalid Cronitor.ingest_key or Cronitor.ingest_url.')
         end
         parsed
       end
@@ -374,11 +480,11 @@ module Cronitor
       rescue ThreadError
         @dropped += 1
         if @dropped == 1 || (@dropped % 1000).zero?
-          Cronitor.logger&.warn("Cronitor ingest queue is full, #{@dropped} item(s) dropped so far.")
+          Cronitor.log_internal(:warn, "Cronitor ingest queue is full, #{@dropped} item(s) dropped so far.")
         end
         false
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not queue an item: #{e}")
+        Cronitor.log_internal(:warn, "Cronitor could not queue an item: #{e}")
         false
       end
 
@@ -423,7 +529,7 @@ module Cronitor
               item[1].signal
             end
           rescue StandardError => e
-            Cronitor.logger&.warn("Cronitor could not send an envelope: #{e}")
+            Cronitor.log_internal(:warn, "Cronitor could not send an envelope: #{e}")
           end
         end
       end
@@ -434,7 +540,8 @@ module Cronitor
           @dropped += count
           unless @reported_rate_limit
             @reported_rate_limit = true
-            Cronitor.logger&.warn(
+            Cronitor.log_internal(
+              :warn,
               format('Cronitor is rate limited for %.0f more seconds; dropping envelopes until then.', left)
             )
           end
@@ -456,13 +563,15 @@ module Cronitor
           delay = retry_after(response)
           @rate_limited_until = monotonic_now + delay
           @reported_rate_limit = false
-          Cronitor.logger&.warn(
+          Cronitor.log_internal(
+            :warn,
             format('Cronitor rate limited the envelope (HTTP 429); not sending for %.0f seconds.', delay)
           )
         elsif [401, 403].include?(status)
           unless @reported_rejected_key
             @reported_rejected_key = true
-            Cronitor.logger&.error(
+            Cronitor.log_internal(
+              :error,
               "Cronitor rejected the ingest key (HTTP #{status}), so events are not stored. Check Cronitor.ingest_key."
             )
           end
@@ -473,12 +582,24 @@ module Cronitor
         end
       end
 
+      def report_oversized_event
+        @dropped += 1
+        return if @reported_oversized_event
+
+        @reported_oversized_event = true
+        Cronitor.log_internal(
+          :warn,
+          "Cronitor did not send an event: it is over #{MAX_EVENT_BYTES / 1000} KB after trimming. " \
+          'Further oversized events are not logged.'
+        )
+      end
+
       # Logs the first failed send; later failures are silent until a send succeeds.
       def report_send_failure(message)
         return if @reported_send_failure
 
         @reported_send_failure = true
-        Cronitor.logger&.warn("#{message} Further failures are not logged until an event is sent.")
+        Cronitor.log_internal(:warn, "#{message} Further failures are not logged until an event is sent.")
       end
 
       def retry_after(response)
@@ -509,7 +630,8 @@ module Cronitor
       end
 
       def http_send(url, data, headers, timeout)
-        HTTParty.post(
+        Ingest.bounded_request(
+          :post,
           url,
           body: data,
           headers: headers,

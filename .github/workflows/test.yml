@@ -1,46 +1,48 @@
----
 name: Test
 
 on:
   push:
     branches:
       - master
+  # No base-branch filter: a stacked pull request (base = another feature branch) is tested too.
+  # Only pushes to master start a run, so a pull request never runs twice.
   pull_request:
-    branches:
-      - master
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-#   lint:
-#     strategy:
-#       fail-fast: false
-#       matrix:
-#         ruby:
-#           - '2.7'
-#           - '3.0'
-
-#     runs-on: ubuntu-latest
-
-#     steps:
-#       - uses: actions/checkout@v2
-#       - name: Set up Ruby 2.7
-#         uses: ruby/setup-ruby@v1
-#         with:
-#           ruby-version: ${{ matrix.ruby }}
-#           bundler-cache: true
-#       - name: Run Rubocop
-#         run: bundle exec rake rubocop
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/gemfiles/lint.gemfile
+    steps:
+      - uses: actions/checkout@v3
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Run RuboCop
+        run: bundle exec rubocop
 
   spec:
     strategy:
       fail-fast: false
       matrix:
         ruby:
+          - '3.1'
+          - '3.2'
           - '3.3'
           - '3.4'
           - '4.0'
-
     runs-on: ubuntu-latest
-
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v3
       - name: Set up Ruby
@@ -49,5 +51,48 @@ jobs:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
       - name: Build and test with Rake
+        run: bundle exec rake
+
+  # cronitor.gemspec declares required_ruby_version >= 2.5. These versions run in the official
+  # ruby images, with a Bundler release that still supports Ruby 2.5.
+  spec-legacy:
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby:
+          - '2.5'
+          - '2.6'
+          - '2.7'
+          - '3.0'
+    runs-on: ubuntu-latest
+    container: ruby:${{ matrix.ruby }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install dependencies
         run: |
-          bundle exec rake
+          gem install bundler -v 2.3.27
+          bundle _2.3.27_ install --jobs 4
+      - name: Build and test with Rake
+        run: bundle _2.3.27_ exec rake
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v3
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - name: Build and install the gem
+        run: |
+          gem build cronitor.gemspec
+          gem install ./cronitor-*.gem
+      - name: Check that the gem holds every file under lib and loads
+        run: |
+          gem contents cronitor > "$RUNNER_TEMP/gem-contents.txt"
+          git ls-files lib | while read -r file; do
+            grep -q "/$file\$" "$RUNNER_TEMP/gem-contents.txt" || { echo "not in the gem: $file"; exit 1; }
+          done
+          cd "$RUNNER_TEMP"
+          ruby -e "require 'cronitor'; puts Cronitor::VERSION"

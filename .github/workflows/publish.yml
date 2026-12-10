@@ -1,4 +1,3 @@
----
 name: Publish
 
 on:
@@ -6,23 +5,30 @@ on:
     tags:
       - '*'
 
+permissions:
+  contents: read
+
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   publish:
-    needs:
-      - lint
-      - test
-
+    needs: test
     runs-on: ubuntu-latest
-
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v3
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: 2.7
-          bundler-cache: true
-      - name: Build and test with Rake
+          ruby-version: '3.3'
+      - name: Check that the tag matches the gem version
         run: |
-          bundle exec rake release
-        with:
-          api_key: ${{secrets.RUBYGEMS_API_KEY}}
+          version="$(ruby -Ilib -e 'require "cronitor/version"; print Cronitor::VERSION')"
+          test "${GITHUB_REF_NAME#v}" = "$version"
+      - name: Build and push the gem
+        env:
+          GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
+        run: |
+          gem build cronitor.gemspec
+          gem push "cronitor-${GITHUB_REF_NAME#v}.gem"
