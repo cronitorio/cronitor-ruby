@@ -157,6 +157,74 @@ RSpec.describe 'Cronitor core error capture' do
     end
   end
 
+  describe 'scope of Cronitor.job' do
+    before do
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
+    end
+
+    it 'keeps the user, tags and breadcrumbs of one job out of the next job and of later events' do
+      expect do
+        Cronitor.job('job-one') do
+          Cronitor.set_user(id: 'user-of-job-one')
+          Cronitor.set_tag(:who, 'job-one')
+          Cronitor.set_extra(:order, 'order-of-job-one')
+          Cronitor.set_context('billing', plan: 'plan-of-job-one')
+          Cronitor.add_breadcrumb('step of job one')
+          raise 'job one failed'
+        end
+      end.to raise_error(RuntimeError, 'job one failed')
+      expect { Cronitor.job('job-two') { raise 'job two failed' } }.to raise_error(RuntimeError, 'job two failed')
+      Cronitor.capture_message('after both jobs')
+
+      expect(captured_events.length).to eq(3)
+      first, second, after = captured_events
+      expect(first['user']).to eq('id' => 'user-of-job-one')
+      expect(first['tags']).to include('who' => 'job-one', 'cronitor.monitor' => 'job-one')
+      expect(first['breadcrumbs']['values'].map { |crumb| crumb['message'] }).to eq(['step of job one'])
+
+      [second, after].each do |event|
+        expect(event).not_to have_key('user')
+        expect(event['tags']).not_to have_key('who')
+        expect(event['extra']).not_to have_key('order')
+        expect(event['contexts']).not_to have_key('billing')
+        expect(event).not_to have_key('breadcrumbs')
+      end
+      expect(second['tags']['cronitor.monitor']).to eq('job-two')
+    end
+
+    it 'keeps what a job that succeeds put on the scope out of later events' do
+      expect(Cronitor.job('job-ok') { Cronitor.set_tag(:who, 'job-ok') && 42 }).to eq(42)
+      Cronitor.capture_message('after the job')
+
+      expect(captured_events.last['tags']).not_to have_key('who')
+      expect(Cronitor::Scope.isolated).to be_nil
+    end
+
+    it 'opens no scope when no ingest key is set' do
+      Cronitor.ingest_key = nil
+
+      inside = :unset
+      Cronitor.job('job-without-key') { inside = Cronitor::Scope.isolated }
+
+      expect(inside).to be_nil
+    end
+
+    it 'gives a job the data of the scope that is open around it' do
+      Cronitor.set_tag(:region, 'eu')
+
+      Cronitor.with_scope do
+        Cronitor.set_tag(:batch, 'nightly')
+        Cronitor.job('job-in-scope') { Cronitor.capture_message('inside the job') }
+        Cronitor.capture_message('after the job, inside the scope')
+      end
+
+      inside, after = captured_events
+      expect(inside['tags']).to include('region' => 'eu', 'batch' => 'nightly', 'cronitor.monitor' => 'job-in-scope')
+      expect(after['tags']).to include('region' => 'eu', 'batch' => 'nightly')
+      expect(after['tags']).not_to have_key('cronitor.monitor')
+    end
+  end
+
   describe 'hostile values on a scope object' do
     let(:hostile) do
       Class.new do

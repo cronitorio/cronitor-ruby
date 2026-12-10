@@ -137,6 +137,19 @@ module Cronitor
       def with_scope
         return nil unless block_given?
 
+        entry = push_scope
+        return yield(isolated || global) if entry.nil?
+
+        begin
+          yield entry[1]
+        ensure
+          pop_scope(entry)
+        end
+      end
+
+      # Opens an isolated child scope without a block. Returns what pop_scope needs, or nil when the
+      # child scope could not be made. Every push_scope needs one pop_scope, in an ensure.
+      def push_scope
         previous = isolated
         child = begin
           scope = (previous || global).dup
@@ -147,18 +160,21 @@ module Cronitor
           Cronitor.log_internal(:warn, "Cronitor could not create an isolated scope: #{e}")
           nil
         end
-
-        return yield(previous || global) if child.nil?
+        return nil if child.nil?
 
         tracking = !USE_FIBER_STORAGE && acquire_fiber_switch_tracking
         self.isolated = child
-        begin
-          yield child
-        ensure
-          child.close!
-          self.isolated = previous
-          release_fiber_switch_tracking if tracking
-        end
+        [previous, child, tracking]
+      end
+
+      def pop_scope(entry)
+        return nil if entry.nil?
+
+        previous, child, tracking = entry
+        child.close!
+        self.isolated = previous
+        release_fiber_switch_tracking if tracking
+        nil
       end
 
       def reset_global!
