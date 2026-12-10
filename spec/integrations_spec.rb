@@ -1347,6 +1347,75 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'sensitive keys in tags, extra, contexts and breadcrumb data' do
+    it 'filters values given to a capture call' do
+      Cronitor.capture_message(
+        'charge failed',
+        tags: { auth_token: 'tag-secret-1', note: 'tag-note' },
+        extra: { password: 'extra-secret-2', note: 'extra-note', nested: { api_key: 'extra-secret-3', depth: [{ secret: 'extra-secret-4', ok: 1 }] } },
+        contexts: { billing: { secret: 'context-secret-5', plan: 'pro', card: { cvv: 'context-secret-6' } } }
+      )
+
+      event = captured_events.first
+      expect(JSON.generate(event)).not_to match(/(tag|extra|context)-secret-\d/)
+      expect(event['tags']).to include('auth_token' => '[Filtered]', 'note' => 'tag-note')
+      expect(event['extra']).to eq(
+        'password' => '[Filtered]', 'note' => 'extra-note',
+        'nested' => { 'api_key' => '[Filtered]', 'depth' => [{ 'secret' => '[Filtered]', 'ok' => 1 }] }
+      )
+      expect(event['contexts']['billing']).to eq('secret' => '[Filtered]', 'plan' => 'pro', 'card' => '[Filtered]')
+      expect(event['contexts']).to include('os', 'runtime')
+    end
+
+    it 'filters values set on the scope and breadcrumb data' do
+      Cronitor.with_scope do |scope|
+        scope.set_tag('session_token', 'tag-secret-1')
+        scope.set_extra('credentials', { user: 'u', pass: 'extra-secret-2' })
+        scope.set_context('gateway', { api_key: 'context-secret-3', region: 'eu' })
+        scope.add_breadcrumb('charge', category: 'payment',
+                                       data: { password: 'crumb-secret-4', amount: 12, card: { number: 'crumb-secret-5' } })
+        Cronitor.capture_exception(RuntimeError.new('charge failed'))
+      end
+
+      event = captured_events.first
+      expect(JSON.generate(event)).not_to match(/(tag|extra|context|crumb)-secret-\d/)
+      expect(event['tags']).to include('session_token' => '[Filtered]')
+      expect(event['extra']).to eq('credentials' => '[Filtered]')
+      expect(event['contexts']['gateway']).to eq('api_key' => '[Filtered]', 'region' => 'eu')
+      expect(event['breadcrumbs']['values'].first['data']).to eq('password' => '[Filtered]', 'amount' => 12, 'card' => '[Filtered]')
+      expect(event['breadcrumbs']['values'].first['message']).to eq('charge')
+    end
+
+    it 'keeps the keys that the SDK sets itself and values of other types' do
+      Cronitor.add_breadcrumb(nil, type: 'http', category: 'net.http',
+                                   data: { method: 'GET', url: 'https://api.example.test/v1', status_code: 200 })
+      started = Time.at(0).utc
+
+      Cronitor.capture_message('kept', tags: { queue: 'default', code: 'E42' },
+                                       extra: { started: started, count: 3, ratio: 0.5, list: [1, 'two', nil], on: true })
+
+      event = captured_events.first
+      expect(event['tags']).to include('queue' => 'default', 'code' => 'E42')
+      expect(event['extra']).to eq('started' => started, 'count' => 3, 'ratio' => 0.5, 'list' => [1, 'two', nil], 'on' => true)
+      expect(event['breadcrumbs']['values'].first['data'])
+        .to eq('method' => 'GET', 'url' => 'https://api.example.test/v1', 'status_code' => 200)
+    end
+
+    it 'does not change the user that the application sets' do
+      Cronitor.capture_message('user kept', user: { id: 7, token_hint: 'abc' })
+
+      expect(captured_events.first['user']).to eq('id' => 7, 'token_hint' => 'abc')
+    end
+
+    it 'handles extra that holds itself' do
+      loop_hash = { name: 'outer', password: 'extra-secret-1' }
+      loop_hash[:self] = loop_hash
+
+      expect(Cronitor.capture_message('cyclic', extra: { loop: loop_hash })).to be_a(String)
+      expect(JSON.generate(Cronitor::Ingest.send(:json_safe, captured_events.first['extra']))).not_to include('extra-secret-1')
+    end
+  end
+
   describe 'sensitive keys in structured data' do
     def filtered_keys(keys)
       keys.select { |key| Cronitor::Filtering.sensitive_key?(key) }

@@ -148,6 +148,32 @@ module Cronitor
         FILTERED
       end
 
+      # Replaces the values of sensitive keys at any depth of a Hash or an Array. It is the filter for
+      # data that the application gives to the SDK: tags, extra, contexts and breadcrumb data. Other
+      # values are returned as they are.
+      def filter_keys(value, depth = 0, seen = nil)
+        return value unless value.is_a?(Hash) || value.is_a?(Array)
+        return FILTERED if depth >= MAX_DEPTH
+
+        seen ||= {}.compare_by_identity
+        return FILTERED if seen[value]
+
+        next_seen = seen.dup
+        next_seen[value] = true
+        return value.map { |item| filter_keys(item, depth + 1, next_seen) } if value.is_a?(Array)
+
+        result = {}
+        value.each do |key, val|
+          next if key.nil?
+
+          key_str = key.to_s
+          result[key_str] = sensitive_key?(key_str) ? FILTERED : filter_keys(val, depth + 1, next_seen)
+        end
+        result
+      rescue StandardError, SystemStackError
+        FILTERED
+      end
+
       def filter_and_truncate(value, max_length: DEFAULT_MAX_STRING_LENGTH, max_items: DEFAULT_MAX_ITEMS,
                               use_rails_filter: true, depth: 0, seen: nil, param_filter: nil)
         return FILTERED if depth >= MAX_DEPTH
