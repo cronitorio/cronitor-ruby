@@ -53,11 +53,21 @@ module Cronitor
     attr_accessor :api_key, :api_version, :environment, :logger, :config,
                   :auto_discover_sidekiq, :ingest_url, :release, :capture_exceptions
     attr_reader :ingest_key, :include_local_variables, :project_root, :breadcrumbs_logger,
-                :send_default_pii, :excluded_exceptions, :rails_error_subscriber
+                :send_default_pii, :excluded_exceptions, :rails_error_subscriber, :before_send
     attr_writer :timeout, :ingest_timeout, :max_breadcrumbs
 
     def configure(&block)
       block.call(self)
+    end
+
+    # A callable that gets every finished event and a hint, and returns the event to send or nil to
+    # drop it. See the README section "Changing or dropping events".
+    def before_send=(hook)
+      unless hook.nil? || hook.respond_to?(:call)
+        raise ArgumentError.new('Cronitor.before_send must respond to call(event, hint), or be nil')
+      end
+
+      @before_send = hook
     end
 
     # Seconds allowed for a call to the Cronitor REST API.
@@ -255,7 +265,7 @@ module Cronitor
   self.default_project_root = Dir.pwd
   self.breadcrumbs_logger = DEFAULT_BREADCRUMBS_LOGGER.dup
   self.max_breadcrumbs = DEFAULT_MAX_BREADCRUMBS
-  self.include_local_variables = true
+  self.include_local_variables = false
   self.send_default_pii = false
   @excluded_exceptions = DEFAULT_EXCLUDED_EXCEPTIONS.dup
   @excluded_exceptions_explicit = false

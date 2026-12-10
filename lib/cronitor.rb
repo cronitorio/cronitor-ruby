@@ -216,6 +216,8 @@ module Cronitor
     series = Time.now.to_f
     safe_ping(monitor, state: 'run', series: series)
     token = Capture.bind_job(key, series, monitor.env)
+    # The job runs in its own scope. What it puts on the scope is on its own events only.
+    scope_entry = Cronitor.ingest_key_configured? ? Scope.push_scope : nil
 
     begin
       result = block.call
@@ -226,6 +228,7 @@ module Cronitor
       capture_job_exception(e, key, series, monitor.env, capture_exceptions, mechanism: mechanism)
       raise e
     ensure
+      Scope.pop_scope(scope_entry)
       Capture.unbind_job(token)
     end
   end

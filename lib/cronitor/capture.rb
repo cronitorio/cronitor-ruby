@@ -179,10 +179,10 @@ module Cronitor
 
         event = base_event(level, monitor, series, tags, extra, fingerprint, user, contexts, env)
         event['exception'] = { 'values' => exception_values(exc, mechanism, handled) }
-        event_id = submit_event(event)
+        event_id = submit_event(event, { exception: exc })
         mark_chain_captured(exc) if event_id
         event_id
-      rescue StandardError => e
+      rescue StandardError, SystemStackError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture an exception: #{e}")
         nil
       end
@@ -191,8 +191,8 @@ module Cronitor
                            fingerprint: nil, user: nil, contexts: nil, env: nil)
         event = base_event(level, monitor, series, tags, extra, fingerprint, user, contexts, env)
         event['message'] = { 'formatted' => scrubbed_text(message, MAX_MESSAGE_LENGTH) }
-        submit_event(event)
-      rescue StandardError => e
+        submit_event(event, {})
+      rescue StandardError, SystemStackError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture a message: #{e}")
         nil
       end
@@ -211,8 +211,42 @@ module Cronitor
         yield
       end
 
-      def submit_event(event)
+      def submit_event(event, hint)
+        event = apply_before_send(event, hint)
+        return nil if event.nil?
+
         Ingest.submit_event(event) ? event['event_id'] : nil
+      end
+
+      # Runs Cronitor.before_send on a finished event. Returns the event to send, or nil when the hook
+      # dropped it. A hook that fails also drops the event: an application removes data in this hook,
+      # so the event must not leave without it.
+      def apply_before_send(event, hint)
+        hook = Cronitor.before_send
+        return event if hook.nil?
+
+        event_id = event['event_id']
+        begin
+          result = hook.call(event, hint)
+        rescue StandardError, ScriptError, SystemStackError => e
+          Cronitor.log_internal(:warn, "Cronitor before_send failed, the event was dropped: #{e.class}: #{e.message}")
+          result = nil
+        end
+
+        if result.is_a?(Hash)
+          result['event_id'] = event_id unless result.key?('event_id')
+          return result
+        end
+
+        unless result.nil? || result == false
+          Cronitor.log_internal(
+            :warn,
+            "Cronitor before_send returned #{result.class} instead of the event Hash or nil, the event was dropped."
+          )
+        end
+        # The automatic hooks (Cronitor.job, at_exit) must not build the event of this exception again.
+        mark_captured(hint[:exception])
+        nil
       end
 
       def mark_captured(exception)
@@ -848,14 +882,11 @@ module Cronitor
 
       def safe_str(value)
         return value if value.is_a?(String)
+        return "<unrepresentable #{value.class.name}>" if Ingest.too_deep?(value)
 
         value.to_s
-      rescue StandardError
-        begin
-          value.inspect
-        rescue StandardError
-          "<unrepresentable #{value.class.name}>"
-        end
+      rescue StandardError, SystemStackError
+        Ingest.safe_inspect(value)
       end
     end
   end

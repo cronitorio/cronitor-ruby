@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'open3'
+require 'rbconfig'
 require 'stringio'
 require 'tmpdir'
 
@@ -47,6 +49,7 @@ RSpec.describe 'Cronitor core error capture' do
     Cronitor::Scope.reset!
     Cronitor::Ingest.set_transport(previous_transport)
     saved.each { |k, v| Cronitor.public_send("#{k}=", v) }
+    Cronitor.before_send = nil if Cronitor.respond_to?(:before_send=)
   end
 
   describe 'scope isolation' do
@@ -157,6 +160,74 @@ RSpec.describe 'Cronitor core error capture' do
     end
   end
 
+  describe 'scope of Cronitor.job' do
+    before do
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
+    end
+
+    it 'keeps the user, tags and breadcrumbs of one job out of the next job and of later events' do
+      expect do
+        Cronitor.job('job-one') do
+          Cronitor.set_user(id: 'user-of-job-one')
+          Cronitor.set_tag(:who, 'job-one')
+          Cronitor.set_extra(:order, 'order-of-job-one')
+          Cronitor.set_context('billing', plan: 'plan-of-job-one')
+          Cronitor.add_breadcrumb('step of job one')
+          raise 'job one failed'
+        end
+      end.to raise_error(RuntimeError, 'job one failed')
+      expect { Cronitor.job('job-two') { raise 'job two failed' } }.to raise_error(RuntimeError, 'job two failed')
+      Cronitor.capture_message('after both jobs')
+
+      expect(captured_events.length).to eq(3)
+      first, second, after = captured_events
+      expect(first['user']).to eq('id' => 'user-of-job-one')
+      expect(first['tags']).to include('who' => 'job-one', 'cronitor.monitor' => 'job-one')
+      expect(first['breadcrumbs']['values'].map { |crumb| crumb['message'] }).to eq(['step of job one'])
+
+      [second, after].each do |event|
+        expect(event).not_to have_key('user')
+        expect(event['tags']).not_to have_key('who')
+        expect(event['extra']).not_to have_key('order')
+        expect(event['contexts']).not_to have_key('billing')
+        expect(event).not_to have_key('breadcrumbs')
+      end
+      expect(second['tags']['cronitor.monitor']).to eq('job-two')
+    end
+
+    it 'keeps what a job that succeeds put on the scope out of later events' do
+      expect(Cronitor.job('job-ok') { Cronitor.set_tag(:who, 'job-ok') && 42 }).to eq(42)
+      Cronitor.capture_message('after the job')
+
+      expect(captured_events.last['tags']).not_to have_key('who')
+      expect(Cronitor::Scope.isolated).to be_nil
+    end
+
+    it 'opens no scope when no ingest key is set' do
+      Cronitor.ingest_key = nil
+
+      inside = :unset
+      Cronitor.job('job-without-key') { inside = Cronitor::Scope.isolated }
+
+      expect(inside).to be_nil
+    end
+
+    it 'gives a job the data of the scope that is open around it' do
+      Cronitor.set_tag(:region, 'eu')
+
+      Cronitor.with_scope do
+        Cronitor.set_tag(:batch, 'nightly')
+        Cronitor.job('job-in-scope') { Cronitor.capture_message('inside the job') }
+        Cronitor.capture_message('after the job, inside the scope')
+      end
+
+      inside, after = captured_events
+      expect(inside['tags']).to include('region' => 'eu', 'batch' => 'nightly', 'cronitor.monitor' => 'job-in-scope')
+      expect(after['tags']).to include('region' => 'eu', 'batch' => 'nightly')
+      expect(after['tags']).not_to have_key('cronitor.monitor')
+    end
+  end
+
   describe 'hostile values on a scope object' do
     let(:hostile) do
       Class.new do
@@ -195,6 +266,253 @@ RSpec.describe 'Cronitor core error capture' do
       expect(captured_events.length).to eq(1)
       expect(captured_events.first['transaction']).to eq('orders#show')
       expect(captured_events.first['tags']).to include('kept' => 'yes')
+    end
+  end
+
+  describe 'values that overflow the stack' do
+    let(:overflowing) do
+      Class.new do
+        def to_s
+          raise SystemStackError, 'stack level too deep'
+        end
+
+        def inspect
+          raise SystemStackError, 'stack level too deep'
+        end
+      end.new
+    end
+
+    it 'sends the event with a placeholder for an extra, context or user value' do
+      bad = overflowing
+
+      event_id = nil
+      expect do
+        event_id = Cronitor.capture_message('deep extra', extra: { deep: bad, kept: 'yes' },
+                                                          contexts: { order: { deep: bad } }, user: { id: bad })
+      end.not_to raise_error
+
+      expect(event_id).to be_a(String)
+      payload = JSON.parse(Cronitor::Ingest.event_bytes(captured_events.first))
+      expect(payload['extra']).to include('kept' => 'yes')
+      expect(payload['extra']['deep']).to start_with('<unrepresentable')
+      expect(payload['contexts']['order']['deep']).to start_with('<unrepresentable')
+      expect(payload['user']['id']).to start_with('<unrepresentable')
+    end
+
+    it 'does not raise from a capture call for a tag, fingerprint or message' do
+      bad = overflowing
+
+      expect do
+        Cronitor.capture_message('deep tag', tags: { deep: bad, kept: 'yes' }, fingerprint: [bad])
+        Cronitor.capture_message(bad)
+        Cronitor.capture_exception(RuntimeError.new('deep tag'), tags: { deep: bad })
+      end.not_to raise_error
+
+      expect(captured_events.length).to eq(3)
+      expect(captured_events.first['tags']).to include('kept' => 'yes')
+      expect(captured_events.first['tags']['deep']).to start_with('<unrepresentable')
+    end
+
+    it 'does not raise from add_breadcrumb' do
+      bad = overflowing
+
+      expect do
+        Cronitor.add_breadcrumb(bad)
+        Cronitor.add_breadcrumb('charge', data: { deep: bad })
+        Cronitor.add_breadcrumb('kept')
+        Cronitor.capture_message('after the breadcrumbs')
+      end.not_to raise_error
+
+      expect(captured_events.first['breadcrumbs']['values'].map { |crumb| crumb['message'] }).to include('kept')
+    end
+
+    it 'does not raise for an array nested 20,000 deep in extra' do
+      script = <<~RUBY
+        require 'cronitor'
+        Cronitor.logger = nil
+        Cronitor.ingest_key = '#{'0' * 32}'
+        sent = []
+        transport = Object.new
+        transport.define_singleton_method(:submit_event) { |event| sent << Cronitor::Ingest.event_bytes(event); true }
+        transport.define_singleton_method(:flush) { |timeout: 2.0| true }
+        Cronitor::Ingest.set_transport(transport)
+        deep = []
+        20_000.times { deep = [deep] }
+        id = Cronitor.capture_message('deep extra', extra: { deep: deep })
+        # with the key filter of the integrations loaded, that filter cuts the value first
+        cut = defined?(Cronitor::Filtering) ? '["[Filtered]"]' : 'unrepresentable Array'
+        print [id.class, sent.length, sent.first.to_s.include?(cut)].inspect
+      RUBY
+      out, status = Open3.capture2e(RbConfig.ruby, '-I', File.expand_path('../lib', __dir__), '-e', script)
+
+      expect(status).to be_success, out
+      expect(out).to eq('[String, 1, true]')
+    end
+
+    # Ruby 2.7 and 3.0 end the process when inspect overflows the stack: no rescue catches that error.
+    it 'does not end the process for a hash nested 20,000 deep as message, tag, breadcrumb or extra' do
+      script = <<~RUBY
+        require 'cronitor'
+        Cronitor.logger = nil
+        Cronitor.ingest_key = '#{'0' * 32}'
+        sent = []
+        transport = Object.new
+        transport.define_singleton_method(:submit_event) { |event| sent << Cronitor::Ingest.event_bytes(event); true }
+        transport.define_singleton_method(:flush) { |timeout: 2.0| true }
+        Cronitor::Ingest.set_transport(transport)
+        deep = {}
+        20_000.times { deep = { 'a' => deep } }
+        Cronitor.add_breadcrumb(deep)
+        Cronitor.add_breadcrumb('charge', data: { deep: [deep] })
+        Cronitor.set_tag('deep', deep)
+        Cronitor.capture_message(deep, extra: { deep: deep })
+        Cronitor.capture_exception(RuntimeError.new('deep'), extra: { list: [deep] }, fingerprint: [deep])
+        cycle = [1]
+        cycle << cycle
+        Cronitor.capture_message('cycle', extra: { cycle: cycle })
+        # with the key filter of the integrations loaded, that filter ends the cycle first
+        cut = defined?(Cronitor::Filtering) ? '[1,"[Filtered]"]' : '[1, [...]]'
+        print [sent.length, sent.last.to_s.include?(cut)].inspect
+      RUBY
+      out, status = Open3.capture2e(RbConfig.ruby, '-I', File.expand_path('../lib', __dir__), '-e', script)
+
+      expect(status).to be_success, out
+      expect(out).to eq('[3, true]')
+    end
+  end
+
+  describe 'before_send' do
+    let(:log) { StringIO.new }
+
+    before { Cronitor.logger = Logger.new(log) }
+
+    it 'sends the event that the hook returns' do
+      Cronitor.before_send = lambda do |event, _hint|
+        event['extra'].delete('card_holder')
+        event['tags']['checked'] = 'yes'
+        event
+      end
+
+      event_id = Cronitor.capture_message('charge failed', extra: { card_holder: 'A. Customer', order: 7 })
+
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['extra']).to eq('order' => 7)
+      expect(captured_events.first['tags']).to include('checked' => 'yes')
+      expect(event_id).to eq(captured_events.first['event_id'])
+    end
+
+    it 'sends a new Hash that the hook returns, with the event id' do
+      Cronitor.before_send = ->(_event, _hint) { { 'message' => { 'formatted' => 'replaced' } } }
+
+      event_id = Cronitor.capture_message('original')
+
+      expect(captured_events.first['message']).to eq('formatted' => 'replaced')
+      expect(captured_events.first['event_id']).to eq(event_id)
+      expect(event_id).to match(/\A[0-9a-f]{32}\z/)
+    end
+
+    it 'drops the event when the hook returns nil' do
+      Cronitor.before_send = ->(event, _hint) { event['level'] == 'debug' ? nil : event }
+
+      expect(Cronitor.capture_message('noise', level: 'debug')).to be_nil
+      expect(Cronitor.capture_exception(RuntimeError.new('kept'))).to be_a(String)
+
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['exception']['values'].last['value']).to eq('kept')
+      expect(log.string).to eq('')
+    end
+
+    it 'drops the event with one warning when the hook raises, and does not raise' do
+      Cronitor.before_send = ->(_event, _hint) { raise ArgumentError, 'bug in the hook' }
+
+      result = :unset
+      expect { result = Cronitor.capture_exception(RuntimeError.new('not scrubbed')) }.not_to raise_error
+      expect { Cronitor.capture_message('not scrubbed') }.not_to raise_error
+
+      expect(result).to be_nil
+      expect(captured_events).to be_empty
+      expect(log.string.lines.length).to eq(2)
+      expect(log.string.lines.first).to include('WARN', 'before_send', 'dropped', 'ArgumentError', 'bug in the hook')
+    end
+
+    it 'drops the event when the hook overflows the stack' do
+      Cronitor.before_send = ->(_event, _hint) { raise SystemStackError, 'stack level too deep' }
+
+      expect { Cronitor.capture_message('not scrubbed') }.not_to raise_error
+      expect(captured_events).to be_empty
+    end
+
+    it 'drops the event with a warning when the hook returns something that is not a Hash' do
+      Cronitor.before_send = ->(event, _hint) { event['extra'].delete('missing') || true }
+
+      expect(Cronitor.capture_message('lost')).to be_nil
+      expect(captured_events).to be_empty
+      expect(log.string).to include('WARN', 'before_send', 'TrueClass')
+    end
+
+    it 'gives the hook the exception in the hint, and an empty hint for a message' do
+      hints = []
+      Cronitor.before_send = lambda do |event, hint|
+        hints << hint
+        event
+      end
+      error = RuntimeError.new('with a hint')
+
+      Cronitor.capture_exception(error)
+      Cronitor.capture_message('without an exception')
+
+      expect(hints.length).to eq(2)
+      expect(hints.first[:exception]).to equal(error)
+      expect(hints.last).to eq({})
+    end
+
+    it 'runs once for each event and gets the finished event' do
+      seen = []
+      Cronitor.before_send = lambda do |event, _hint|
+        seen << event.keys
+        event
+      end
+      Cronitor.set_tag(:region, 'eu')
+      Cronitor.add_breadcrumb('step')
+
+      Cronitor.capture_message('finished event')
+
+      expect(seen.length).to eq(1)
+      expect(seen.first).to include('event_id', 'timestamp', 'tags', 'breadcrumbs', 'message', 'sdk')
+    end
+
+    it 'runs once for the exception of a job that fails, and not for the pings' do
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
+      calls = 0
+      Cronitor.before_send = lambda do |_event, _hint|
+        calls += 1
+        nil
+      end
+
+      expect(Cronitor.job('job-ok') { 42 }).to eq(42)
+      expect(calls).to eq(0)
+
+      raised = nil
+      begin
+        Cronitor.job('job-fails') { raise 'dropped by the hook' }
+      rescue RuntimeError => e
+        raised = e
+      end
+      Cronitor::Capture.capture_atexit_exception(raised)
+
+      expect(calls).to eq(1)
+      expect(captured_events).to be_empty
+    end
+
+    it 'accepts nil and anything that responds to call, and nothing else' do
+      expect { Cronitor.before_send = :not_callable }.to raise_error(ArgumentError, /before_send/)
+      expect(Cronitor.before_send).to be_nil
+
+      hook = proc { |event| event }
+      Cronitor.before_send = hook
+      expect(Cronitor.before_send).to equal(hook)
+      Cronitor.before_send = nil
+      expect(Cronitor.before_send).to be_nil
     end
   end
 
@@ -378,6 +696,33 @@ RSpec.describe 'Cronitor core error capture' do
       expect(vars['user_password']).to eq('[Filtered]')
       expect(vars['raw_number']).to eq('[Filtered]')
       expect(vars['non_luhn_number']).to eq('"4111-1111-1111-1112"')
+    end
+
+    it 'is off by default' do
+      lib = File.expand_path('../lib', __dir__)
+      script = <<~RUBY
+        require 'cronitor'
+        Cronitor.logger = nil
+        Cronitor.ingest_key = '#{'0' * 32}'
+        sent = []
+        transport = Object.new
+        transport.define_singleton_method(:submit_event) { |event| sent << event; true }
+        transport.define_singleton_method(:flush) { |timeout: 2.0| true }
+        Cronitor::Ingest.set_transport(transport)
+        begin
+          order_note = 'value of a local variable'
+          raise "failed for \#{order_note.length}"
+        rescue StandardError => e
+          Cronitor.capture_exception(e)
+        end
+        frames = sent.first['exception']['values'].last['stacktrace']['frames']
+        print [Cronitor.include_local_variables, frames.any? { |frame| frame.key?('vars') },
+               Cronitor::LocalVariables.enabled?].inspect
+      RUBY
+      out, status = Open3.capture2e({ 'CRONITOR_INGEST_KEY' => nil }, RbConfig.ruby, '-I', lib, '-e', script)
+
+      expect(status).to be_success, out
+      expect(out).to eq('[false, false, false]')
     end
 
     it 'omits locals when include_local_variables is false' do

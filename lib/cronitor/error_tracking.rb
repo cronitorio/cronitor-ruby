@@ -130,6 +130,11 @@ module Cronitor
       @api_key = api_key || Cronitor.api_key
     end
 
+    # The API key is a credential, and the data can hold an ingest key. inspect and pp show neither.
+    def inspect
+      "#<#{self.class.name} key=#{key.inspect} api_key=#{api_key.nil? ? 'nil' : '[Filtered]'}>"
+    end
+
     def data
       return @data if defined?(@data) && !@data.nil?
 
@@ -290,6 +295,11 @@ module Cronitor
     def initialize(key, api_key: nil)
       @key = key
       @api_key = api_key || Cronitor.api_key
+    end
+
+    # The API key is a credential, and the data can hold an ingest key. inspect and pp show neither.
+    def inspect
+      "#<#{self.class.name} key=#{key.inspect} api_key=#{api_key.nil? ? 'nil' : '[Filtered]'}>"
     end
 
     def data
