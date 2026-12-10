@@ -15,6 +15,7 @@ In this guide:
 - [Integrations](#integrations)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading to 6.1](#upgrading-to-61)
 - [Upgrading to 6.0](#upgrading-to-60)
 - [Contributing](#contributing)
 
@@ -297,7 +298,7 @@ Set `Cronitor.send_default_pii = true` to include cookies, to send the values of
 
 Data that is sent with both settings, because the SDK cannot know if it is personal:
 - The SQL text of `sql.active_record` breadcrumbs in Rails, without its values. Bound values are not sent, and every string or numeric literal in the text is replaced with `?`: `WHERE email = 'jane@example.com' LIMIT 10` is sent as `WHERE email = ? LIMIT ?`. Table names, column names, keywords and placeholders are sent. A string in double quotes is sent only when it reads like a name (`"users"`), so on MySQL a one-word string in double quotes (`name = "jane"`) is sent; write string values in single quotes or bind them. When a string has a backslash before a quote (`'O\'Brien'`), the text stops after that string, because MySQL and PostgreSQL end it in different places.
-- Local variables of the frame that raised (see [Local variables](#local-variables)). A job argument or a request parameter that the method holds in a local variable, for example the `email` parameter of `perform(email)`, is sent as the value of that local variable. Set `Cronitor.include_local_variables = false` to send no local variables.
+- Local variables of the frame that raised (see [Local variables](#local-variables)). A job argument or a request parameter that the method holds in a local variable, for example the `email` parameter of `perform(email)`, is sent as the value of that local variable. They are sent only with `Cronitor.include_local_variables = true`.
 - The other text of your log lines that become breadcrumbs. Set `Cronitor.breadcrumbs_logger = [:http]` to record no log lines.
 
 Log lines that become breadcrumbs, the message of an exception and the text of `capture_message` are scrubbed with both settings: URL credentials, values of credential-looking keys, and card numbers are replaced with `"[Filtered]"`. The exception object in your application is not changed. With `send_default_pii = false` the SDK also replaces every e-mail address and every IPv4 or IPv6 address in a log line that becomes a breadcrumb, and removes the arguments of an ActiveJob log line. This is done only for log lines: the message of an exception, the text of `capture_message`, tags, `extra` and the user are sent as your code gives them. A number with four parts such as `120.0.0.0` is read as an IP address. A name, a street address or a phone number in a log line is not recognized and is sent.
@@ -601,6 +602,13 @@ Cronitor.logger = nil # defaults to Logger.new($stdout)
 Cronitor.ingest_timeout = 10 # defaults to 5 can also be set with ENV['CRONITOR_INGEST_TIMEOUT']
 ```
 
+## Upgrading to 6.1
+
+Version 6.1 adds integrations (Rack, Sinatra, Rails, ActiveJob, Rake, Sidekiq), scopes and breadcrumbs. Code written for 6.0 does not have to change. These are the differences you may notice:
+
+- **Sidekiq jobs are monitored without the `sidekiq-cronitor` gem.** When Sidekiq is loaded and `Cronitor.api_key` is set, `cronitor` adds its own middleware to the Sidekiq server. Every job of every worker class then sends `run`, `complete` and `fail` pings, and each worker class becomes a monitor in your Cronitor account. In earlier versions this happened only with the `sidekiq-cronitor` gem. To opt out, set `Cronitor.auto_discover_sidekiq = false` (or `CRONITOR_AUTO_DISCOVER_SIDEKIQ=false`): no worker class is monitored unless it has `sidekiq_options cronitor_enabled: true`. To leave out one worker class, give it `sidekiq_options cronitor_disabled: true`. To keep the middleware out of the chain, set `Cronitor::Sidekiq.auto_enable = false` before Sidekiq starts. If the `sidekiq-cronitor` middleware is in the chain, it sends the pings and `cronitor` sends none (see [Sidekiq](#sidekiq)).
+- **Secrets are removed from messages.** URL credentials, values of credential-looking keys and card numbers are replaced with `[Filtered]` in the message of an exception, in the text of `capture_message` and in the `fail` ping of `Cronitor.job`. Local variables and request data are new in 6.1 and are not sent until you turn them on (`Cronitor.include_local_variables`, `Cronitor.send_default_pii`).
+
 ## Upgrading to 6.0
 
 Version 6.0 adds error tracking and changes these existing behaviors:
@@ -609,8 +617,6 @@ Version 6.0 adds error tracking and changes these existing behaviors:
 - **`Cronitor.ping_timeout` and `CRONITOR_PING_TIMEOUT` are renamed** to `Cronitor.ingest_timeout` and `CRONITOR_INGEST_TIMEOUT`. The value is in seconds, defaults to 5, and applies to pings and error events. Calling `Cronitor.ping_timeout=` raises `NoMethodError`. A `CRONITOR_PING_TIMEOUT` variable left in the environment is ignored and logs one warning. `Cronitor.timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API.
 - **`Cronitor.job` returns the value of its block.** It used to return the result of the `complete` ping (`true` or `false`). If you checked that return value, call `Cronitor::Monitor#ping` yourself.
 - **Timeouts set through the environment take effect.** `CRONITOR_TIMEOUT` and `CRONITOR_PING_TIMEOUT` used to be kept as Strings, which the HTTP client ignored (requests ran with its 60 second default), and `Cronitor.apply_config` raised with `CRONITOR_TIMEOUT` set. `Cronitor.timeout` and `Cronitor.ingest_timeout` now always return a positive number and fall back to their defaults (10 and 5 seconds) for any other value.
-
-- **Sidekiq jobs are monitored without the `sidekiq-cronitor` gem.** When Sidekiq is loaded and `Cronitor.api_key` is set, `cronitor` adds its own middleware to the Sidekiq server. Every job of every worker class then sends `run`, `complete` and `fail` pings, and each worker class becomes a monitor in your Cronitor account. In earlier versions this happened only with the `sidekiq-cronitor` gem. To opt out, set `Cronitor.auto_discover_sidekiq = false` (or `CRONITOR_AUTO_DISCOVER_SIDEKIQ=false`): no worker class is monitored unless it has `sidekiq_options cronitor_enabled: true`. To leave out one worker class, give it `sidekiq_options cronitor_disabled: true`. To keep the middleware out of the chain, set `Cronitor::Sidekiq.auto_enable = false` before Sidekiq starts. If the `sidekiq-cronitor` middleware is in the chain, it sends the pings and `cronitor` sends none (see [Sidekiq](#sidekiq)).
 
 Nothing else changes until you set `Cronitor.ingest_key` (`CRONITOR_INGEST_KEY`): without it no error events are sent and no background thread is started.
 
