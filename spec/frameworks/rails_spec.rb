@@ -46,6 +46,12 @@ class CronitorSpecMonitoredJob < ActiveJob::Base
   end
 end
 
+class CronitorSpecNoticeJob < ActiveJob::Base
+  def perform(_email, tagged: true)
+    FrameworkCaptureHelper.report_notice(tagged: tagged)
+  end
+end
+
 class CronitorSpecController < ActionController::Base
   def ok
     render plain: 'ok'
@@ -172,6 +178,24 @@ RSpec.describe "Rails integration against real Rails #{Rails.version}" do
 
     expect(events.length).to eq(1)
     expect(events.first['contexts']['active_job']).to include('executions' => 1, 'argument_types' => ['String'])
+  end
+
+  it 'sends a message captured in a job that succeeds with the data of that job' do
+    job = CronitorSpecNoticeJob.perform_later('ada@example.com')
+
+    expect(events.map { |e| e['transaction'] }).to eq(['CronitorSpecNoticeJob'])
+    expect_notice(events.first)
+    expect(events.first['contexts']['active_job']).to include('job_id' => job.job_id, 'argument_types' => ['String'])
+    expect(JSON.generate(events.first)).not_to include('ada@example.com')
+  end
+
+  it 'gives the message of a job the tags and the breadcrumb of that job only' do
+    first = CronitorSpecNoticeJob.perform_later('ada@example.com')
+    second = CronitorSpecNoticeJob.perform_later('ada@example.com', tagged: false)
+
+    expect(events.map { |e| e['tags']['job_id'] }).to eq([first.job_id, second.job_id])
+    expect_notice_scope(events.first)
+    expect_no_notice_scope(events.last)
   end
 
   it 'sends no value of the request body by default' do
