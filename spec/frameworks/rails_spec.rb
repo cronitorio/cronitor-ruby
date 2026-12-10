@@ -67,6 +67,10 @@ class CronitorSpecController < ActionController::Base
     render plain: 'noticed'
   end
 
+  def client
+    render plain: request.remote_ip
+  end
+
   def explode
     raise KeyError.new('order exploded')
   end
@@ -93,6 +97,7 @@ end
 
 Rails.application.routes.draw do
   get '/ok', to: 'cronitor_spec#ok'
+  get '/client', to: 'cronitor_spec#client'
   get '/explode', to: 'cronitor_spec#explode'
   get '/handled', to: 'cronitor_spec#handled'
   get '/broken_view', to: 'cronitor_spec#broken_view'
@@ -128,6 +133,14 @@ RSpec.describe "Rails integration against real Rails #{Rails.version}" do
   it 'sends nothing for successful requests and routing errors' do
     expect(request.get('/ok').status).to eq(200)
     expect(request.get('/no-such-route').status).to eq(404)
+    expect(events).to be_empty
+  end
+
+  it 'sends no event for the IP spoofing error of Rails, whose message holds the client addresses' do
+    expect(request.get('/client', 'REMOTE_ADDR' => '203.0.113.9').body).to eq('203.0.113.9')
+    response = request.get('/client', 'HTTP_CLIENT_IP' => '203.0.113.77', 'HTTP_X_FORWARDED_FOR' => '192.0.2.99')
+
+    expect(response.status).to eq(500)
     expect(events).to be_empty
   end
 

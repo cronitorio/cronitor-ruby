@@ -33,6 +33,8 @@ module Cronitor
     'ActionController::UnknownHttpMethod',
     'ActionDispatch::Http::MimeNegotiation::InvalidType',
     'ActionDispatch::Http::Parameters::ParseError',
+    # Any client can cause it with two headers, and its message holds the client addresses.
+    'ActionDispatch::RemoteIp::IpSpoofAttackError',
     'ActiveRecord::RecordNotFound'
   ].freeze
   RAILS_WRAPPER_EXCEPTIONS = [
