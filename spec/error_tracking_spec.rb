@@ -230,7 +230,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     it 'sends a ping to the next host when a host does not answer, and stops at an HTTP response' do
       first = stub_ping('https://ingest.monitor.io').to_return(status: 500).then.to_raise(SocketError)
       second = stub_ping('https://cronitor.link').to_timeout
-      third = stub_ping('https://cronitor.io').to_return(status: 200)
+      third = stub_ping('https://monitor.io').to_return(status: 200)
 
       expect(ping).to be(false)
       expect(second).not_to have_been_requested
@@ -261,7 +261,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
         expect(first).to have_been_requested.once
         expect(second).to have_been_requested.once
-        expect(WebMock).not_to have_requested(:any, %r{//(ingest\.monitor\.io|cronitor\.link|cronitor\.io)/})
+        expect(WebMock).not_to have_requested(:any, %r{//(ingest\.monitor\.io|cronitor\.link|monitor\.io)/})
       end
     end
 
@@ -286,17 +286,16 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(WebMock).not_to have_requested(:any, /monitor\.io|cronitor/)
     end
 
-    it 'sends an error event to the second host when the first does not answer, and never to cronitor.io' do
+    it 'sends an error event through the same hosts as a ping' do
       Cronitor.ingest_key = test_ingest_key
       first = stub_request(:post, 'https://ingest.monitor.io/e').to_raise(SocketError)
-      second = stub_request(:post, 'https://cronitor.link/e').to_raise(SocketError).then.to_return(status: 200)
+      second = stub_request(:post, 'https://cronitor.link/e').to_timeout
+      third = stub_request(:post, 'https://monitor.io/e').to_return(status: 200)
 
-      2.times { Cronitor.capture_message('first host is down') }
+      Cronitor.capture_message('two hosts are down')
       expect(Cronitor.flush(timeout: 2.0)).to be(true)
 
-      expect(first).to have_been_requested.twice
-      expect(second).to have_been_requested.twice
-      expect(WebMock).not_to have_requested(:any, %r{//cronitor\.io/})
+      expect([first, second, third]).to all(have_been_requested.once)
     end
   end
 
@@ -385,7 +384,7 @@ RSpec.describe 'Cronitor Error Tracking' do
         .to_return(status: 200, body: '{}').then
         .to_return(status: 500).then
         .to_raise(Errno::ECONNREFUSED)
-      stub_request(:post, 'https://cronitor.link/e').to_raise(Errno::ECONNREFUSED)
+      stub_request(:post, %r{\Ahttps://(cronitor\.link|monitor\.io)/e\z}).to_raise(Errno::ECONNREFUSED)
 
       5.times { Cronitor.capture_message('failing') }
       expect(Cronitor.flush(timeout: 2.0)).to be(true)
