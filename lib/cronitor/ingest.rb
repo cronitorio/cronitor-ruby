@@ -17,6 +17,8 @@ module Cronitor
     TRIMMED_FRAMES = 20
     EVENT_CONTENT_TYPE = 'application/json'
     # The SDK uses the status and the headers of an answer to an envelope or a ping, not the body.
+    MAX_INSPECT_DEPTH = 100
+    MAX_INSPECT_NODES = 10_000
     MAX_RESPONSE_BYTES = 16 * 1024
 
     class ResponseTooLarge < StandardError; end
@@ -233,12 +235,42 @@ module Cronitor
         str.to_s.b.encode('UTF-8', 'BINARY', invalid: :replace, undef: :replace, replace: '?')
       end
 
-      # inspect of a very deep Array or Hash raises SystemStackError, which is not a StandardError.
+      # inspect of a very deep Array or Hash overflows the stack. Most Ruby versions then raise
+      # SystemStackError, which is not a StandardError. Ruby 2.7 and 3.0 end the process with an error
+      # that no rescue catches, so the depth is looked at first.
       def safe_inspect(value)
-        value.is_a?(Symbol) ? value.to_s : value.inspect
+        return value.to_s if value.is_a?(Symbol)
+        return "<unrepresentable #{value.class.name}>" if too_deep?(value)
+
+        value.inspect
       rescue StandardError, SystemStackError
         "<unrepresentable #{value.class.name}>"
       end
+
+      # True for an Array or a Hash that is nested deeper than inspect can read, or that is too large
+      # to look through. It walks the value with a list, not with recursion.
+      def too_deep?(value)
+        return false unless value.is_a?(Array) || value.is_a?(Hash)
+
+        seen = {}.compare_by_identity
+        pending = [[value, 1]]
+        until pending.empty?
+          item, depth = pending.pop
+          next if seen[item]
+          return true if depth > MAX_INSPECT_DEPTH || seen.size >= MAX_INSPECT_NODES
+
+          seen[item] = true
+          (item.is_a?(Hash) ? item.keys + item.values : item).each do |child|
+            pending << [child, depth + 1] if child.is_a?(Array) || child.is_a?(Hash)
+          end
+        end
+        false
+      rescue StandardError
+        true
+      end
+
+      # Capture and Scope use these as well.
+      public :safe_inspect, :too_deep?
 
       def own_frames(event)
         exception = event['exception']

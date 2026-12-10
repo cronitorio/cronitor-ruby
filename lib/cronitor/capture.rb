@@ -823,14 +823,11 @@ module Cronitor
 
       def safe_str(value)
         return value if value.is_a?(String)
+        return "<unrepresentable #{value.class.name}>" if Ingest.too_deep?(value)
 
         value.to_s
       rescue StandardError, SystemStackError
-        begin
-          value.inspect
-        rescue StandardError, SystemStackError
-          "<unrepresentable #{value.class.name}>"
-        end
+        Ingest.safe_inspect(value)
       end
     end
   end

@@ -346,6 +346,35 @@ RSpec.describe 'Cronitor core error capture' do
       expect(status).to be_success, out
       expect(out).to eq('[String, 1, true]')
     end
+
+    # Ruby 2.7 and 3.0 end the process when inspect overflows the stack: no rescue catches that error.
+    it 'does not end the process for a hash nested 20,000 deep as message, tag, breadcrumb or extra' do
+      script = <<~RUBY
+        require 'cronitor'
+        Cronitor.logger = nil
+        Cronitor.ingest_key = '#{'0' * 32}'
+        sent = []
+        transport = Object.new
+        transport.define_singleton_method(:submit_event) { |event| sent << Cronitor::Ingest.event_bytes(event); true }
+        transport.define_singleton_method(:flush) { |timeout: 2.0| true }
+        Cronitor::Ingest.set_transport(transport)
+        deep = {}
+        20_000.times { deep = { 'a' => deep } }
+        Cronitor.add_breadcrumb(deep)
+        Cronitor.add_breadcrumb('charge', data: { deep: [deep] })
+        Cronitor.set_tag('deep', deep)
+        Cronitor.capture_message(deep, extra: { deep: deep })
+        Cronitor.capture_exception(RuntimeError.new('deep'), extra: { list: [deep] }, fingerprint: [deep])
+        cycle = [1]
+        cycle << cycle
+        Cronitor.capture_message('cycle', extra: { cycle: cycle })
+        print [sent.length, sent.last.to_s.include?('[1, [...]]')].inspect
+      RUBY
+      out, status = Open3.capture2e(RbConfig.ruby, '-I', File.expand_path('../lib', __dir__), '-e', script)
+
+      expect(status).to be_success, out
+      expect(out).to eq('[3, true]')
+    end
   end
 
   describe 'before_send' do
