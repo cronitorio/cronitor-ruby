@@ -23,6 +23,9 @@ RSpec.describe 'Rack integration against real Rack' do
         case env['PATH_INFO']
         when '/boom' then raise KeyError.new('order exploded')
         when '/missing' then [404, { 'content-type' => 'text/plain' }, ['nope']]
+        when '/notice', '/quiet-notice'
+          FrameworkCaptureHelper.report_notice(tagged: env['PATH_INFO'] == '/notice')
+          [200, { 'content-type' => 'text/plain' }, ['noticed']]
         else [200, { 'content-type' => 'text/plain' }, ['ok']]
         end
       end)
@@ -46,6 +49,30 @@ RSpec.describe 'Rack integration against real Rack' do
     expect(events).to be_empty
   end
 
+  it 'sends a message captured in a request with the data and the scope of that request' do
+    response = Rack::MockRequest.new(app).post('/notice?token=tokenvalue', pii_headers.merge(input: 'a=1'))
+    expect(response.status).to eq(200)
+
+    expect(events.length).to eq(1)
+    expect_notice(events.first)
+    expect_notice_scope(events.first)
+    expect(events.first['transaction']).to eq('/notice')
+    expect(events.first['request']).to include('method' => 'POST', 'url' => 'http://example.org/notice',
+                                               'query_string' => 'token=[Filtered]')
+    expect_no_pii(events.first)
+  end
+
+  it 'keeps the tag and the breadcrumb of a request out of the message of the next request' do
+    request = Rack::MockRequest.new(app)
+    request.get('/notice')
+    request.get('/quiet-notice')
+
+    expect(events.map { |e| e['transaction'] }).to eq(['/notice', '/quiet-notice'])
+    expect_notice_scope(events.first)
+    expect_notice(events.last)
+    expect_no_notice_scope(events.last)
+  end
+
   if defined?(Sinatra::Base)
     it "uses the Sinatra route pattern as transaction (sinatra #{Sinatra::VERSION})" do
       sinatra_app = Class.new(Sinatra::Base) do
@@ -62,6 +89,27 @@ RSpec.describe 'Rack integration against real Rack' do
 
       expect(events.length).to eq(1)
       expect(events.first['transaction']).to eq('/orders/:id/charge')
+    end
+
+    it 'sends a message captured in a Sinatra route with the request data and the scope' do
+      sinatra_app = Class.new(Sinatra::Base) do
+        use Cronitor::Rack::CaptureExceptions
+        set :environment, :production
+        set :host_authorization, { permitted_hosts: [] } if Sinatra::VERSION >= '4'
+        post('/orders/:id/notice') do
+          FrameworkCaptureHelper.report_notice
+          'noticed'
+        end
+      end
+
+      response = Rack::MockRequest.new(sinatra_app).post('/orders/17/notice', pii_headers)
+      expect(response.status).to eq(200)
+
+      expect(events.length).to eq(1)
+      expect_notice(events.first)
+      expect_notice_scope(events.first)
+      expect(events.first['request']).to include('method' => 'POST', 'url' => 'http://example.org/orders/17/notice')
+      expect_no_pii(events.first)
     end
   end
 end
