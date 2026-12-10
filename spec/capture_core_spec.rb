@@ -288,6 +288,33 @@ RSpec.describe 'Cronitor core error capture' do
       expect(second).to be_a(KeyError)
     end
 
+    it 'sends only the class name of an application object and does not read its instance variables' do
+      stub_const('AccountRecord', Class.new do
+        def initialize
+          @new_record = false
+          @attributes = { 'id' => 1, 'email' => 'ada-model@example.com' }
+        end
+      end)
+      stub_const('Point', Struct.new(:x, :y))
+
+      begin
+        account = AccountRecord.new
+        accounts = [account, account]
+        by_role = { 'owner' => account }
+        point = Point.new(1, account)
+        raise ArgumentError, 'with a model in a local'
+      rescue ArgumentError => e
+        Cronitor.capture_exception(e)
+      end
+
+      vars = captured_events.first['exception']['values'].last['stacktrace']['frames'].last['vars']
+      expect(vars['account']).to eq('#<AccountRecord>')
+      expect(vars['accounts']).to eq('[#<AccountRecord>, #<AccountRecord>]')
+      expect(vars['by_role']).to match(/\A\{"owner" ?=> ?#<AccountRecord>\}\z/)
+      expect(vars['point']).to eq('#<struct Point x=1, y=#<AccountRecord>>')
+      expect(JSON.generate(vars)).not_to include('ada-model@example.com', '@attributes', '@new_record')
+    end
+
     it 'keeps raised exceptions marshalable with undumpable locals and adds no Cronitor ivars' do
       rescued = nil
       begin

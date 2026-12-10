@@ -155,6 +155,8 @@ Set `Cronitor.breadcrumbs_logger = []` to disable automatic breadcrumbs.
 
 Local variables from the raising frame are captured by default when `Cronitor.ingest_key` is configured and attached to the top frame of the stack trace (up to 50 variables per frame, values inspected and cut to 256 characters). Sensitive variable names (such as passwords, secrets, tokens, API keys, cookies, sessions, cards, CVV/CVC, SSNs, and PINs) and values containing Luhn-valid 13-19 digit card numbers are replaced with `"[Filtered]"`. Local variables are the first field dropped if an event exceeds the size limit.
 
+The value of a local variable is sent as text. Strings, numbers, symbols, times, arrays, hashes, sets, ranges and structs are sent with their content (arrays and hashes: the first 10 items, 3 levels deep). For any other object the SDK sends only the class name, for example `#<User>`. It does not read the instance variables of the object, so a model object in a local variable does not put its database row in the event. A string local such as `email = params[:email]` is sent as it is, unless its name is sensitive.
+
 To disable local variable capture:
 
 ```ruby
