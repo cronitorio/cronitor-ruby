@@ -187,8 +187,10 @@ module Cronitor
 
         legacy_present = legacy_middleware_in_chain?
         monitored = should_ping?(job_payload)
-        series = monitored ? Time.now.to_f : nil
         send_pings = monitored && !legacy_present
+        # The legacy sidekiq-cronitor middleware pings without a series. A series tag on the event would
+        # then match no ping, so the event gets one only when this middleware sends the pings.
+        series = send_pings ? Time.now.to_f : nil
         invoke_ping(job_payload: job_payload, state: 'run', series: series) if send_pings
 
         previous_active = Thread.current[ACTIVE_KEY]

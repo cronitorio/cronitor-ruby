@@ -425,7 +425,8 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(disabled_event).not_to have_key('user')
       expect(disabled_event['tags']).not_to have_key('tenant')
 
-      # Monitored job where legacy 3.10.0 binds with nil series and calls capture_job_exception sends one event with series
+      # Monitored job where legacy 3.10.0 sends the pings, without a series: one event, with the monitor
+      # tag and without a series tag that no ping has
       expect do
         middleware.call(nil, job_payload, 'critical') do
           prev = Cronitor::Capture.bind_job('BillingWorker', nil, nil)
@@ -446,7 +447,7 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(monitored_event['transaction']).to eq('Sidekiq/BillingWorker')
       expect(monitored_event['exception']['values'].last['mechanism']).to eq('type' => 'sidekiq', 'handled' => false)
       expect(monitored_event['tags']).to include('cronitor.monitor' => 'BillingWorker', 'jid' => 'jid_123456')
-      expect(monitored_event['tags']['cronitor.series']).not_to be_nil
+      expect(monitored_event['tags']).not_to have_key('cronitor.series')
     end
 
     it 'steps aside for a subclass in the live chain and tolerates 3.10 ping overrides without series' do

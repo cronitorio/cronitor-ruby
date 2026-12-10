@@ -392,7 +392,7 @@ Cronitor::Sidekiq::PeriodicJobs.sync_schedule!
 Cronitor::Sidekiq::SidekiqScheduler.sync_schedule!
 ```
 
-**Migrating from `sidekiq-cronitor`**: remove `gem 'sidekiq-cronitor'` from your `Gemfile` (or keep it temporarily as a deprecated compatibility shim) and replace the manual `Sidekiq::Cronitor::ServerMiddleware` registration with `Cronitor::Sidekiq::ServerMiddleware` (same `sidekiq_options` and `Cronitor.auto_discover_sidekiq` behavior). If you set `Cronitor.ingest_key`, you can remove the registration: the auto-registered middleware then sends the pings.
+**Migrating from `sidekiq-cronitor`**: remove `gem 'sidekiq-cronitor'` from your `Gemfile` (or keep it temporarily as a deprecated compatibility shim) and replace the manual `Sidekiq::Cronitor::ServerMiddleware` registration with `Cronitor::Sidekiq::ServerMiddleware` (same `sidekiq_options` and `Cronitor.auto_discover_sidekiq` behavior). If you set `Cronitor.ingest_key`, you can remove the registration: the auto-registered middleware then sends the pings. While `Sidekiq::Cronitor::ServerMiddleware` is still in the chain, it sends the pings, and an error event has the `cronitor.monitor` tag but no `cronitor.series` tag.
 
 ## Configuring Monitors
 
