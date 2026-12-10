@@ -19,6 +19,10 @@ module Cronitor
 
     CRONITOR_DOMAINS = %w[cronitor.io cronitor.link].freeze
 
+    # The scrubber reads this many bytes past the breadcrumb message limit. It then also removes a
+    # secret that starts before the limit and ends after it.
+    SCRUB_MARGIN_BYTES = 1024
+
     module LoggerPatch
       def add(severity, message = nil, progname = nil, &block)
         return super unless Cronitor.ingest_key_configured?
@@ -60,6 +64,9 @@ module Cronitor
         text = format_breadcrumb_message(message)
         return if text.empty?
 
+        text = bounded_breadcrumb_text(text)
+        text = Cronitor::Filtering.scrub_log_message(text)
+
         category = progname.nil? || progname.to_s.empty? ? 'logger' : progname.to_s
         Cronitor::Scope.current.add_breadcrumb(
           text,
@@ -70,6 +77,16 @@ module Cronitor
         nil
       ensure
         Thread.current[LOGGER_GUARD_KEY] = false
+      end
+
+      # Cuts the message before the scrubber reads it, so the cost of one Logger call does not grow with
+      # the size of the line. The scope cuts the breadcrumb to its limit later.
+      def bounded_breadcrumb_text(text)
+        max_bytes = Cronitor::Scope::MAX_BREADCRUMB_MESSAGE_BYTES + SCRUB_MARGIN_BYTES
+        return text if text.bytesize <= max_bytes
+
+        cut = text.byteslice(0, max_bytes)
+        cut.valid_encoding? || !text.valid_encoding? ? cut : cut.scrub('')
       end
 
       def format_breadcrumb_message(message)

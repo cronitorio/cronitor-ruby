@@ -1,0 +1,57 @@
+name: Frameworks
+
+# Same triggers as the Test workflow. This workflow is a separate file so that the Test workflow
+# is the same file on the core branch and on the integrations branch.
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Real frameworks, one Gemfile for each framework version. spec/frameworks starts real Rack,
+  # Sinatra, Rails and ActiveJob applications and a real Sidekiq server process with Redis.
+  frameworks:
+    strategy:
+      fail-fast: false
+      matrix:
+        gemfile:
+          - rack_2
+          - rack_3
+          - rails_7.0
+          - rails_7.1
+          - rails_8.1
+          - sidekiq_6.5
+          - sidekiq_7
+          - sidekiq_8
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/gemfiles/${{ matrix.gemfile }}.gemfile
+      REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v3
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Run the framework specs
+        run: bundle exec rspec spec/frameworks

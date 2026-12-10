@@ -209,7 +209,7 @@ module Cronitor
         when Integer, TrueClass, FalseClass, NilClass
           value
         when Hash
-          return safe_inspect(value) if depth >= 10 || seen[value]
+          return safe_inspect(value) if depth >= 25 || seen[value]
 
           next_seen = seen.dup
           next_seen[value] = true
@@ -219,7 +219,7 @@ module Cronitor
           end
           result
         when Array
-          return safe_inspect(value) if depth >= 10 || seen[value]
+          return safe_inspect(value) if depth >= 25 || seen[value]
 
           next_seen = seen.dup
           next_seen[value] = true

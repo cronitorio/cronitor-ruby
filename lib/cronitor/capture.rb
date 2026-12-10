@@ -69,7 +69,12 @@ module Cronitor
 
       def bind_job(monitor, series, env)
         previous = Thread.current[THREAD_JOB_KEY]
-        Thread.current[THREAD_JOB_KEY] = JobContext.new(monitor, series, env)
+        effective_series = if series.nil? && previous && previous.monitor == monitor
+                             previous.series
+                           else
+                             series
+                           end
+        Thread.current[THREAD_JOB_KEY] = JobContext.new(monitor, effective_series, env)
         previous
       end
 
@@ -77,11 +82,14 @@ module Cronitor
         Thread.current[THREAD_JOB_KEY] = token
       end
 
-      # True when an event for this exception object has been queued.
+      # True when an event for this exception object has been queued. A Rails wrapper exception
+      # (ActionView::Template::Error) also counts as sent when the exception that it wraps was sent.
       def captured?(exception)
         return false if exception.nil?
+        return true if marked_captured?(exception)
 
-        with_mutex(@exception_state_mutex) { !@captured_exceptions[exception].nil? }
+        wrapped = Cronitor.unwrap_rails_wrapper_exception(exception)
+        !wrapped.equal?(exception) && marked_captured?(wrapped)
       rescue StandardError
         false
       end
@@ -172,7 +180,7 @@ module Cronitor
         event = base_event(level, monitor, series, tags, extra, fingerprint, user, contexts, env)
         event['exception'] = { 'values' => exception_values(exc, mechanism, handled) }
         event_id = submit_event(event, { exception: exc })
-        mark_captured(exc) if event_id
+        mark_chain_captured(exc) if event_id
         event_id
       rescue StandardError, SystemStackError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture an exception: #{e}")
@@ -182,7 +190,7 @@ module Cronitor
       def _capture_message(message, level: 'info', monitor: nil, series: nil, tags: nil, extra: nil,
                            fingerprint: nil, user: nil, contexts: nil, env: nil)
         event = base_event(level, monitor, series, tags, extra, fingerprint, user, contexts, env)
-        event['message'] = { 'formatted' => truncate(safe_str(message), MAX_MESSAGE_LENGTH) }
+        event['message'] = { 'formatted' => scrubbed_text(message, MAX_MESSAGE_LENGTH) }
         submit_event(event, {})
       rescue StandardError, SystemStackError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture a message: #{e}")
@@ -249,6 +257,17 @@ module Cronitor
         nil
       end
 
+      # The event holds the exception and its causes, so all of them count as sent. Rails raises a
+      # wrapper (ActionView::Template::Error) first and hands over the unwrapped cause later; without
+      # this the cause would be sent as a second event.
+      def marked_captured?(exception)
+        with_mutex(@exception_state_mutex) { !@captured_exceptions[exception].nil? }
+      end
+
+      def mark_chain_captured(exception)
+        walk_chain(exception).each { |exc| mark_captured(exc) }
+      end
+
       def resolve_exception(exception)
         exc = exception.nil? ? $ERROR_INFO : exception
         return nil if exc.nil?
@@ -274,8 +293,17 @@ module Cronitor
       def resolve_event_environment(env)
         non_empty(env) ||
           non_empty(Cronitor.environment) ||
+          rails_environment ||
           non_empty(ENV['RAILS_ENV']) ||
           non_empty(ENV['RACK_ENV'])
+      end
+
+      def rails_environment
+        return nil unless defined?(::Rails) && ::Rails.respond_to?(:env)
+
+        non_empty(::Rails.env)
+      rescue StandardError
+        nil
       end
 
       def resolve_event_release
@@ -404,7 +432,11 @@ module Cronitor
           tag_key = truncate(safe_str(key), MAX_TAG_KEY_LENGTH)
           next if event_tags.key?(tag_key) || event_tags.length >= MAX_TAGS
 
-          event_tags[tag_key] = truncate(safe_str(value), MAX_TAG_VALUE_LENGTH)
+          event_tags[tag_key] = if Filtering.sensitive_key?(tag_key)
+                                  Filtering::FILTERED
+                                else
+                                  truncate(safe_str(value), MAX_TAG_VALUE_LENGTH)
+                                end
         end
 
         event = {
@@ -414,8 +446,8 @@ module Cronitor
           'level' => EVENT_LEVELS.fetch(safe_str(level).downcase, 'error'),
           'server_name' => truncate(hostname, MAX_LABEL_LENGTH),
           'tags' => event_tags,
-          'contexts' => merge_contexts(global_snap, iso_snap, contexts),
-          'extra' => merge_extra(global_snap, iso_snap, extra),
+          'contexts' => filter_each_context(merge_contexts(global_snap, iso_snap, contexts)),
+          'extra' => filter_extra(merge_extra(global_snap, iso_snap, extra)),
           'sdk' => Ingest.sdk_info
         }
 
@@ -423,7 +455,7 @@ module Cronitor
         event['user'] = merged_user unless merged_user.empty?
 
         crumbs = iso_snap ? iso_snap[:breadcrumbs] : global_snap[:breadcrumbs]
-        event['breadcrumbs'] = { 'values' => crumbs } unless crumbs.empty?
+        event['breadcrumbs'] = { 'values' => crumbs.map { |crumb| filter_breadcrumb(crumb) } } unless crumbs.empty?
 
         txn = resolve_scope_field(global_snap, iso_snap, :transaction, :transaction_set)
         event['transaction'] = truncate(safe_str(txn), MAX_LABEL_LENGTH) if txn && !txn.to_s.empty?
@@ -442,6 +474,23 @@ module Cronitor
         event['release'] = truncate(safe_str(release), MAX_LABEL_LENGTH) if release && !release.to_s.empty?
         event['environment'] = truncate(safe_str(env), MAX_LABEL_LENGTH) if env && !env.to_s.empty?
         event
+      end
+
+      # The values of sensitive keys in data that the application gave to the SDK do not leave the
+      # machine. The name of a context is not checked, only the keys inside it.
+      def filter_each_context(contexts)
+        contexts.transform_values { |context| Filtering.filter_keys(context) }
+      end
+
+      def filter_extra(extra)
+        filtered = Filtering.filter_keys(extra)
+        filtered.is_a?(Hash) ? filtered : {}
+      end
+
+      def filter_breadcrumb(crumb)
+        return crumb unless crumb.is_a?(Hash) && crumb['data'].is_a?(Hash)
+
+        crumb.merge('data' => Filtering.filter_keys(crumb['data']))
       end
 
       def merge_tags(global_snap, iso_snap, call_tags)
@@ -568,7 +617,7 @@ module Cronitor
           type_name = exc.class.name || safe_str(exc.class)
           entry = {
             'type' => type_name,
-            'value' => truncate(safe_str(exc.message), MAX_VALUE_LENGTH),
+            'value' => scrubbed_text(exc.message, MAX_VALUE_LENGTH),
             'module' => type_module(type_name),
             'mechanism' => { 'type' => mechanism, 'handled' => handled }
           }
@@ -819,6 +868,16 @@ module Cronitor
 
       def truncate(value, length)
         value.length <= length ? value : value[0, length]
+      end
+
+      # The text of an exception or a message without the secrets that the log line scrubber removes.
+      # The scrubber reads a little past the limit, so it also removes a secret that starts before
+      # the limit and ends after it, and its cost does not grow with the size of the text.
+      def scrubbed_text(value, max_length)
+        text = safe_str(value)
+        bound = max_length + Breadcrumbs::SCRUB_MARGIN_BYTES
+        text = text[0, bound] if text.length > bound
+        truncate(Filtering.scrub_text(text), max_length)
       end
 
       def safe_str(value)

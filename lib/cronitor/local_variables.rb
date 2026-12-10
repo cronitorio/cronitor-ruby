@@ -16,20 +16,21 @@ module Cronitor
     EMPTY_FORMATTED_ENTRY = [:formatted, {}.freeze].freeze
 
     SENSITIVE_SUBSTRING_RE =
-      /(?:password|passwd|secret|token|api[_-]?key|credential|session|csrf|cookie|private[_-]?key|access[_-]?key|bearer|signature|authorization|auth[_-]?key|basic[_-]?auth|credit[_-]?card|pin[_-]?code|card[_-]?number)/i.freeze
+      /(?:password|passwd|secret|token|api[_-]?key|credential|session|csrf|cookie|private[_-]?key|access[_-]?key|bearer|signature|authorization|pass(?:phrase|code|key)|auth[_-]?key|basic[_-]?auth|credit[_-]?card|pin[_-]?code|card[_-]?number)/i.freeze
     SENSITIVE_TOKEN_RE =
       /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv|cvc|iban|ssn|pin)(?:\z|[^a-z0-9])/i.freeze
     IPV4_RE = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])/.freeze
     DIGIT_RUN_RE = /\d+(?:[ \-.]\d+)*/.freeze
 
+    AUTH_SCHEME_PREFIX = '(?:(?i:Bearer|Basic|Token)[ \t]+)?'
     URI_USERINFO_RE = %r{([a-z][a-z0-9+.\-]*://)([^\s/@"'<>]+)@}i.freeze
-    QUERY_PARAM_RE = /([?&])([A-Za-z0-9_.\-%]+)=([^&\s#"'>\]]*)/.freeze
+    QUERY_PARAM_RE = /([?&])([A-Za-z0-9_.\-%]+)=(\[Filtered\]|[^&\s#"'>\]]*)/.freeze
     QUOTED_KEY_KV_RE =
-      /(["'])([A-Za-z0-9_.\-]+)\1(\s*(?:=>|:)\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#]+)/.freeze
+      /(["'])([A-Za-z0-9_.\-]+)\1(\s*(?:=>|:)\s*)(\[Filtered\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#{AUTH_SCHEME_PREFIX}[^\s,})\]>&;#]+)/.freeze
     SYMBOL_ARROW_KV_RE =
-      /(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#]+)/.freeze
+      /(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*)(\[Filtered\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#{AUTH_SCHEME_PREFIX}[^\s,})\]>&;#]+)/.freeze
     IDENT_KV_RE =
-      /(^|[\s{,(\[;<"'])(@?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?::(?![:\/])|=(?![=>]))\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,})\]>&;#"']+)/.freeze
+      /(^|[\s{,(\[;<"'])(@?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?::(?![:\/])|=(?![=>]))\s*)(\[Filtered\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#{AUTH_SCHEME_PREFIX}[^\s,})\]>&;#"']+)/.freeze
 
     class DetachedValue
       attr_reader :text
@@ -235,6 +236,16 @@ module Cronitor
         end
         (sum % 10).zero?
       end
+
+      def scrub_luhn_cards(text)
+        return text unless text.is_a?(String)
+        return text if text.count('0-9') < 13
+
+        text.gsub(DIGIT_RUN_RE) { |run| contains_luhn_card?(run) ? FILTERED : run }
+      rescue Exception # rubocop:disable Lint/RescueException
+        text
+      end
+
 
       private
 
@@ -570,17 +581,26 @@ module Cronitor
         end
       end
 
+      public
+
+
       def scrub_secrets(text)
         return text unless text.is_a?(String) && !text.empty?
 
         result = text.gsub(URI_USERINFO_RE) { "#{Regexp.last_match(1)}#{FILTERED}@" }
         result = result.gsub(QUERY_PARAM_RE) do |match|
           key = Regexp.last_match(2)
-          sensitive_name?(key) ? "#{Regexp.last_match(1)}#{key}=#{FILTERED}" : match
+          val = Regexp.last_match(3)
+          if val != FILTERED && sensitive_name?(key)
+            "#{Regexp.last_match(1)}#{key}=#{FILTERED}"
+          else
+            match
+          end
         end
         result = result.gsub(QUOTED_KEY_KV_RE) do |match|
           key = Regexp.last_match(2)
-          if sensitive_name?(key)
+          val = Regexp.last_match(4)
+          if val != FILTERED && sensitive_name?(key)
             q = Regexp.last_match(1)
             "#{q}#{key}#{q}#{Regexp.last_match(3)}#{FILTERED}"
           else
@@ -589,7 +609,8 @@ module Cronitor
         end
         result = result.gsub(SYMBOL_ARROW_KV_RE) do |match|
           key = Regexp.last_match(2)
-          if sensitive_name?(key)
+          val = Regexp.last_match(4)
+          if val != FILTERED && sensitive_name?(key)
             "#{Regexp.last_match(1)}:#{key}#{Regexp.last_match(3)}#{FILTERED}"
           else
             match
@@ -597,7 +618,8 @@ module Cronitor
         end
         result.gsub(IDENT_KV_RE) do |match|
           key = Regexp.last_match(3)
-          if sensitive_name?(key)
+          val = Regexp.last_match(5)
+          if val != FILTERED && sensitive_name?(key)
             "#{Regexp.last_match(1)}#{Regexp.last_match(2)}#{key}#{Regexp.last_match(4)}#{FILTERED}"
           else
             match
