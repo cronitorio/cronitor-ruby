@@ -11,7 +11,9 @@ module Cronitor
     MAX_QUEUE_SIZE = 1000
     MAX_RETRY_AFTER = 60.0
     ATEXIT_FLUSH_TIMEOUT = 2.0
-    MAX_EVENT_BYTES = 900 * 1024
+    # 200 KB of event JSON. The server puts an event in one 240 KiB queue message. It drops an event that
+    # does not fit and still answers HTTP 200.
+    MAX_EVENT_BYTES = 200_000
     TRIMMED_FRAMES = 20
     EVENT_CONTENT_TYPE = 'application/json'
 
@@ -98,6 +100,8 @@ module Cronitor
         io.string
       end
 
+      # The event as JSON, trimmed to MAX_EVENT_BYTES. Returns nil when the event is over the limit
+      # after every trim: the server would drop it.
       def event_bytes(event)
         payload = json_bytes(event)
         return payload if payload.bytesize <= MAX_EVENT_BYTES
@@ -110,15 +114,15 @@ module Cronitor
 
             dropped << note
             extra = copy['extra'].is_a?(Hash) ? copy['extra'].dup : {}
-            extra['_trimmed'] = "#{dropped.join('; ')}: event over #{MAX_EVENT_BYTES / 1024} KB"
+            extra['_trimmed'] = "#{dropped.join('; ')}: event over #{MAX_EVENT_BYTES / 1000} KB"
             copy['extra'] = extra
             payload = json_bytes(copy)
-            break if payload.bytesize <= MAX_EVENT_BYTES
+            return payload if payload.bytesize <= MAX_EVENT_BYTES
           end
         rescue StandardError => e
           Cronitor.log_internal(:warn, "Cronitor could not trim an oversized event: #{e}")
         end
-        payload
+        nil
       end
 
       def event_envelope(payload, event_id, sent_at: nil, dsn: nil)
@@ -290,13 +294,22 @@ module Cronitor
         cut
       end
 
+      def drop_key(event, key)
+        return false unless event.key?(key)
+
+        event.delete(key)
+        true
+      end
+
       def event_trims
         [
           ['local variables dropped', method(:drop_local_vars)],
           ['breadcrumbs dropped', method(:drop_breadcrumbs)],
           ['source context dropped', method(:drop_source_context)],
           ['extra dropped', method(:drop_extra)],
-          ["frames cut to the last #{TRIMMED_FRAMES} per exception", method(:keep_last_frames)]
+          ["frames cut to the last #{TRIMMED_FRAMES} per exception", method(:keep_last_frames)],
+          ['request dropped', ->(event) { drop_key(event, 'request') }],
+          ['contexts dropped', ->(event) { drop_key(event, 'contexts') }]
         ]
       end
     end
@@ -344,6 +357,7 @@ module Cronitor
         @reported_invalid_key = false
         @reported_rejected_key = false
         @reported_send_failure = false
+        @reported_oversized_event = false
         @dropped = 0
       end
 
@@ -352,7 +366,13 @@ module Cronitor
         return false if resolved.nil?
 
         ingest_key, url, public_dsn = resolved
-        enqueue([:event, url, ingest_key, public_dsn, event['event_id'], Ingest.event_bytes(event)])
+        payload = Ingest.event_bytes(event)
+        if payload.nil?
+          report_oversized_event
+          return false
+        end
+
+        enqueue([:event, url, ingest_key, public_dsn, event['event_id'], payload])
       end
 
       def flush(timeout: 2.0)
@@ -499,6 +519,18 @@ module Cronitor
         else
           @reported_send_failure = false
         end
+      end
+
+      def report_oversized_event
+        @dropped += 1
+        return if @reported_oversized_event
+
+        @reported_oversized_event = true
+        Cronitor.log_internal(
+          :warn,
+          "Cronitor did not send an event: it is over #{MAX_EVENT_BYTES / 1000} KB after trimming. " \
+          'Further oversized events are not logged.'
+        )
       end
 
       # Logs the first failed send; later failures are silent until a send succeeds.
