@@ -798,6 +798,49 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
   end
 
+  describe 'keys in inspect output' do
+    let(:secret_api_key) { 'a9c1a9c1a9c1a9c1a9c1a9c1a9c1a9c1' }
+    let(:secret_ingest_key) { '1a2b3c4d5e6f70811a2b3c4d5e6f7081' }
+
+    def printed(object)
+      require 'pp'
+      [object.inspect, object.to_s, PP.pp(object, +''), [object].inspect].join("\n")
+    end
+
+    it 'does not show the API key of a Monitor' do
+      monitor = Cronitor::Monitor.new('nightly-import', api_key: secret_api_key, env: 'staging')
+      monitor.data = { key: 'nightly-import', name: 'Nightly import' }
+
+      expect(printed(monitor)).not_to include(secret_api_key)
+      expect(monitor.inspect).to include('Cronitor::Monitor', 'nightly-import', 'staging', '[Filtered]')
+      expect(monitor.api_key).to eq(secret_api_key)
+    end
+
+    it 'does not show the API key or the ingest key of an ErrorApp' do
+      app = Cronitor::ErrorApp.new('app_123', api_key: secret_api_key)
+      app.data = { key: 'app_123', name: 'Billing API', ingest_key: secret_ingest_key }
+
+      expect(printed(app)).not_to include(secret_api_key)
+      expect(printed(app)).not_to include(secret_ingest_key)
+      expect(app.inspect).to include('Cronitor::ErrorApp', 'app_123', '[Filtered]')
+      expect(app.ingest_key).to eq(secret_ingest_key)
+    end
+
+    it 'does not show the API key of an ErrorGroup' do
+      group = Cronitor::ErrorGroup.new('grp_9', api_key: secret_api_key)
+      group.data = { key: 'grp_9', status: 'unresolved' }
+
+      expect(printed(group)).not_to include(secret_api_key)
+      expect(group.inspect).to include('Cronitor::ErrorGroup', 'grp_9', '[Filtered]')
+    end
+
+    it 'shows nil for an API key that is not set' do
+      Cronitor.api_key = nil
+
+      expect(Cronitor::Monitor.new('nightly-import').inspect).to include('api_key=nil')
+    end
+  end
+
   describe 'error monitor type and YAML config' do
     it 'accepts errors as a top-level YAML key in read_config' do
       data = Cronitor.read_config('./spec/support/cronitor.yaml')

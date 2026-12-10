@@ -129,6 +129,11 @@ module Cronitor
       @env = env || Cronitor.environment
     end
 
+    # The API key is a credential, so inspect and pp show a placeholder for it. They do not show the data.
+    def inspect
+      "#<#{self.class.name} key=#{key.inspect} env=#{env.inspect} api_key=#{api_key.nil? ? 'nil' : '[Filtered]'}>"
+    end
+
     def data
       return @data if defined?(@data)
 
