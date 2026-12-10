@@ -9,6 +9,7 @@ module Cronitor
     MAX_DETACH_NODES = 300
     MAX_VALUE_LENGTH = 256
     MAX_INSPECT_STRING_LENGTH = 4096
+    MAX_CACHED_NAMES = 10_000
     FILTERED = '[Filtered]'
     FILTERED_SENTINEL = Object.new.freeze
     UNREADABLE_SENTINEL = Object.new.freeze
@@ -104,6 +105,7 @@ module Cronitor
     @tracepoint = nil
     @locals_mutex = Mutex.new
     @locals_map = FallbackWeakKeyMap.new
+    @sensitive_locals = {}
 
     class << self
       def enabled?
@@ -298,7 +300,7 @@ module Cronitor
         selected = names.first(MAX_VARS)
         selected.each_with_index do |name, idx|
           key = name.to_s
-          if sensitive_name?(key)
+          if sensitive_local?(name, key)
             vars[key] = FILTERED_SENTINEL
           else
             value = read_local(binding_obj, name)
@@ -310,6 +312,16 @@ module Cronitor
         vars
       rescue Exception # rubocop:disable Lint/RescueException
         {}
+      end
+
+      # sensitive_name? runs three regular expressions. A program has a fixed set of local variable
+      # names, so the answer is kept per name. The hook runs for every raise.
+      def sensitive_local?(name, key)
+        cached = @sensitive_locals[name]
+        return cached unless cached.nil?
+
+        @sensitive_locals = {} if @sensitive_locals.size >= MAX_CACHED_NAMES
+        @sensitive_locals[name] = sensitive_name?(key)
       end
 
       def detach_value(value, depth = 0, budget = nil)
@@ -327,8 +339,8 @@ module Cronitor
         when Integer, Float, Symbol
           return value if value.instance_of?(Integer) || value.instance_of?(Float) || value.instance_of?(Symbol)
         when String
-          return detached_text(STRING_TO_STR.bind(value).call) if value.instance_of?(String) ||
-                                                                  builtin_method?(value, :to_str, String)
+          return STRING_SLICE.bind(value).call(0, MAX_INSPECT_STRING_LENGTH) if value.instance_of?(String)
+          return detached_text(STRING_TO_STR.bind(value).call) if builtin_method?(value, :to_str, String)
         when Array
           if value.instance_of?(Array) || builtin_method?(value, :to_ary, Array)
             return DetachedValue.new('[...]') if depth >= MAX_DETACH_DEPTH

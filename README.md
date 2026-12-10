@@ -157,6 +157,8 @@ Local variables from the raising frame are captured by default when `Cronitor.in
 
 The value of a local variable is sent as text. Strings, numbers, symbols, times, arrays, hashes, sets, ranges and structs are sent with their content (arrays and hashes: the first 10 items, 3 levels deep). For any other object the SDK sends only the class name, for example `#<User>`. It does not read the instance variables of the object, so a model object in a local variable does not put its database row in the event. A string local such as `email = params[:email]` is sent as it is, unless its name is sensitive.
 
+Cost: the SDK reads the local variables in a `TracePoint` for `raise`. Every `raise` in the process pays for it, also when the exception is rescued and never reported. Measured on Ruby 3.3 without YJIT: about 7 microseconds for each `raise` with two simple locals, about 28 microseconds with 30 locals, and about 0.1 milliseconds when the frame holds large hashes and arrays (the SDK copies at most 300 values for each `raise`). Code that does not raise is not slowed. If your application raises and rescues exceptions at a high rate, disable local variable capture.
+
 To disable local variable capture:
 
 ```ruby

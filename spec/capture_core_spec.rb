@@ -425,6 +425,36 @@ RSpec.describe 'Cronitor core error capture' do
       expect(second).to be_a(KeyError)
     end
 
+    it 'checks the name of a local variable against the sensitive names once, not on every raise' do
+      allow(Cronitor::LocalVariables).to receive(:sensitive_name?).and_call_original
+      expect(Cronitor::LocalVariables).to receive(:sensitive_name?).with('probe_api_token').once.and_call_original
+
+      captured = Array.new(3) do
+        probe_api_token = 'tok_live_abc'
+        raise ArgumentError, "raise with #{probe_api_token.length} characters"
+      rescue ArgumentError => e
+        e
+      end
+      Cronitor.capture_exception(captured.last)
+
+      vars = captured_events.first['exception']['values'].last['stacktrace']['frames'].last['vars']
+      expect(vars['probe_api_token']).to eq('[Filtered]')
+    end
+
+    it 'keeps the content and the encoding of a string local' do
+      begin
+        latin = "caf\xE9".dup.force_encoding('ISO-8859-1')
+        long = 'x' * 5000
+        raise ArgumentError, "strings of #{latin.length} and #{long.length} characters"
+      rescue ArgumentError => e
+        Cronitor.capture_exception(e)
+      end
+
+      vars = captured_events.first['exception']['values'].last['stacktrace']['frames'].last['vars']
+      expect(vars['latin']).to eq("caf\xE9".dup.force_encoding('ISO-8859-1').inspect)
+      expect(vars['long']).to eq("\"#{'x' * 255}")
+    end
+
     it 'sends only the class name of an application object and does not read its instance variables' do
       stub_const('AccountRecord', Class.new do
         def initialize
