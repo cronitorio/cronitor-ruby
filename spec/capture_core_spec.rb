@@ -49,6 +49,7 @@ RSpec.describe 'Cronitor core error capture' do
     Cronitor::Scope.reset!
     Cronitor::Ingest.set_transport(previous_transport)
     saved.each { |k, v| Cronitor.public_send("#{k}=", v) }
+    Cronitor.before_send = nil if Cronitor.respond_to?(:before_send=)
   end
 
   describe 'scope isolation' do
@@ -344,6 +345,141 @@ RSpec.describe 'Cronitor core error capture' do
 
       expect(status).to be_success, out
       expect(out).to eq('[String, 1, true]')
+    end
+  end
+
+  describe 'before_send' do
+    let(:log) { StringIO.new }
+
+    before { Cronitor.logger = Logger.new(log) }
+
+    it 'sends the event that the hook returns' do
+      Cronitor.before_send = lambda do |event, _hint|
+        event['extra'].delete('card_holder')
+        event['tags']['checked'] = 'yes'
+        event
+      end
+
+      event_id = Cronitor.capture_message('charge failed', extra: { card_holder: 'A. Customer', order: 7 })
+
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['extra']).to eq('order' => 7)
+      expect(captured_events.first['tags']).to include('checked' => 'yes')
+      expect(event_id).to eq(captured_events.first['event_id'])
+    end
+
+    it 'sends a new Hash that the hook returns, with the event id' do
+      Cronitor.before_send = ->(_event, _hint) { { 'message' => { 'formatted' => 'replaced' } } }
+
+      event_id = Cronitor.capture_message('original')
+
+      expect(captured_events.first['message']).to eq('formatted' => 'replaced')
+      expect(captured_events.first['event_id']).to eq(event_id)
+      expect(event_id).to match(/\A[0-9a-f]{32}\z/)
+    end
+
+    it 'drops the event when the hook returns nil' do
+      Cronitor.before_send = ->(event, _hint) { event['level'] == 'debug' ? nil : event }
+
+      expect(Cronitor.capture_message('noise', level: 'debug')).to be_nil
+      expect(Cronitor.capture_exception(RuntimeError.new('kept'))).to be_a(String)
+
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['exception']['values'].last['value']).to eq('kept')
+      expect(log.string).to eq('')
+    end
+
+    it 'drops the event with one warning when the hook raises, and does not raise' do
+      Cronitor.before_send = ->(_event, _hint) { raise ArgumentError, 'bug in the hook' }
+
+      result = :unset
+      expect { result = Cronitor.capture_exception(RuntimeError.new('not scrubbed')) }.not_to raise_error
+      expect { Cronitor.capture_message('not scrubbed') }.not_to raise_error
+
+      expect(result).to be_nil
+      expect(captured_events).to be_empty
+      expect(log.string.lines.length).to eq(2)
+      expect(log.string.lines.first).to include('WARN', 'before_send', 'dropped', 'ArgumentError', 'bug in the hook')
+    end
+
+    it 'drops the event when the hook overflows the stack' do
+      Cronitor.before_send = ->(_event, _hint) { raise SystemStackError, 'stack level too deep' }
+
+      expect { Cronitor.capture_message('not scrubbed') }.not_to raise_error
+      expect(captured_events).to be_empty
+    end
+
+    it 'drops the event with a warning when the hook returns something that is not a Hash' do
+      Cronitor.before_send = ->(event, _hint) { event['extra'].delete('missing') || true }
+
+      expect(Cronitor.capture_message('lost')).to be_nil
+      expect(captured_events).to be_empty
+      expect(log.string).to include('WARN', 'before_send', 'TrueClass')
+    end
+
+    it 'gives the hook the exception in the hint, and an empty hint for a message' do
+      hints = []
+      Cronitor.before_send = lambda do |event, hint|
+        hints << hint
+        event
+      end
+      error = RuntimeError.new('with a hint')
+
+      Cronitor.capture_exception(error)
+      Cronitor.capture_message('without an exception')
+
+      expect(hints.length).to eq(2)
+      expect(hints.first[:exception]).to equal(error)
+      expect(hints.last).to eq({})
+    end
+
+    it 'runs once for each event and gets the finished event' do
+      seen = []
+      Cronitor.before_send = lambda do |event, _hint|
+        seen << event.keys
+        event
+      end
+      Cronitor.set_tag(:region, 'eu')
+      Cronitor.add_breadcrumb('step')
+
+      Cronitor.capture_message('finished event')
+
+      expect(seen.length).to eq(1)
+      expect(seen.first).to include('event_id', 'timestamp', 'tags', 'breadcrumbs', 'message', 'sdk')
+    end
+
+    it 'runs once for the exception of a job that fails, and not for the pings' do
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
+      calls = 0
+      Cronitor.before_send = lambda do |_event, _hint|
+        calls += 1
+        nil
+      end
+
+      expect(Cronitor.job('job-ok') { 42 }).to eq(42)
+      expect(calls).to eq(0)
+
+      raised = nil
+      begin
+        Cronitor.job('job-fails') { raise 'dropped by the hook' }
+      rescue RuntimeError => e
+        raised = e
+      end
+      Cronitor::Capture.capture_atexit_exception(raised)
+
+      expect(calls).to eq(1)
+      expect(captured_events).to be_empty
+    end
+
+    it 'accepts nil and anything that responds to call, and nothing else' do
+      expect { Cronitor.before_send = :not_callable }.to raise_error(ArgumentError, /before_send/)
+      expect(Cronitor.before_send).to be_nil
+
+      hook = proc { |event| event }
+      Cronitor.before_send = hook
+      expect(Cronitor.before_send).to equal(hook)
+      Cronitor.before_send = nil
+      expect(Cronitor.before_send).to be_nil
     end
   end
 

@@ -152,6 +152,21 @@ Automatic breadcrumbs are enabled by default (`Cronitor.breadcrumbs_logger = [:l
 
 Set `Cronitor.breadcrumbs_logger = []` to disable automatic breadcrumbs.
 
+### Changing or dropping events
+
+`Cronitor.before_send` takes a callable. The SDK calls it once for every event, after its own filters and before the event is cut to size and sent. It gets the event (a Hash with String keys) and a hint. The hint holds the exception object under `:exception` for an exception event, and it is empty for a message. Return the event to send it, or `nil` to drop it.
+
+```ruby
+Cronitor.before_send = lambda do |event, hint|
+  next nil if hint[:exception].is_a?(Orders::Cancelled)   # drop the event
+
+  event['user']&.delete('email')                           # remove a field
+  event
+end
+```
+
+If the hook raises, the event is dropped and a warning is logged: a hook that removes data and fails never lets the event out as it was. A return value that is not a Hash and not `nil` also drops the event, with a warning. The hook runs on the thread that captures the event, and it does not run for telemetry pings.
+
 ### Local variables
 
 Local variable capture is off by default: an event holds no local variables until you turn it on.
@@ -428,6 +443,7 @@ Cronitor.project_root = Dir.pwd # default Dir.pwd; used for in_app frames and re
 Cronitor.include_local_variables = true # default false; sends the filtered local variables of the raising frame
 Cronitor.breadcrumbs_logger = [:logger, :http] # default [:logger, :http]; set [] to disable
 Cronitor.max_breadcrumbs = 100 # default 100
+Cronitor.before_send = ->(event, hint) { event } # default nil; change an event, or return nil to drop it
 
 # seconds allowed for calls to the Cronitor REST API
 Cronitor.timeout = 20 # defaults to 10 can also be set with ENV['CRONITOR_TIMEOUT']
