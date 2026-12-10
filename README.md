@@ -343,9 +343,22 @@ When `Rake` is loaded (in Rails via `rake_tasks` or standalone via `require 'cro
 
 Sidekiq monitoring and error capture are built into `cronitor` as `Cronitor::Sidekiq` (supporting Sidekiq 6.5 through 8.x):
 
-- **Auto-registration**: when `Sidekiq` is loaded (before `cronitor`, via Rails, or via `require 'cronitor/sidekiq'`), `Cronitor::Sidekiq::ServerMiddleware` is registered automatically in `Sidekiq.configure_server`. Set `Cronitor::Sidekiq.auto_enable = false` to opt out, or add the middleware manually (Sidekiq deduplicates by class).
+- **Auto-registration**: when `Sidekiq` is loaded (before `cronitor`, via Rails, or via `require 'cronitor/sidekiq'`), `Cronitor::Sidekiq::ServerMiddleware` is registered automatically in `Sidekiq.configure_server`. The middleware that is registered this way does nothing until `Cronitor.ingest_key` is set: with only `Cronitor.api_key` it sends no pings and creates no monitors, as in cronitor 6.0.0. Set `Cronitor::Sidekiq.auto_enable = false` to opt out, or add the middleware manually (Sidekiq deduplicates by class).
 - **Error capture**: independent of job monitoring. Whenever `Cronitor.ingest_key` is set, every failed job attempt is captured in an isolated `Cronitor.with_scope` with mechanism `sidekiq`, `transaction` `"Sidekiq/<Class>"` (using the wrapped ActiveJob class name when present), `contexts['sidekiq']` (with filtered/truncated `args`), and tags `jid` and `queue` — even if `Cronitor.api_key` is unset or `cronitor_disabled: true`.
-- **Job monitoring**: with `Cronitor.api_key` set, `run`, `complete`, and `fail` telemetry pings are sent using `sidekiq_options` (`cronitor_key`, `cronitor_disabled`, `cronitor_enabled`) and `Cronitor.auto_discover_sidekiq`. For monitored jobs, captured errors carry `cronitor.monitor` and `cronitor.series` tags linking them to the monitor run.
+- **Job monitoring**: `run`, `complete`, and `fail` telemetry pings are sent using `sidekiq_options` (`cronitor_key`, `cronitor_disabled`, `cronitor_enabled`) and `Cronitor.auto_discover_sidekiq`, when `Cronitor.api_key` is set and one of these is true:
+  - `Cronitor.ingest_key` is set. Every worker class is then monitored (Cronitor creates a monitor for each class) unless you set `Cronitor.auto_discover_sidekiq = false` or `cronitor_disabled: true`.
+  - Your application adds the middleware itself (see below). This needs no ingest key.
+
+  For monitored jobs, captured errors carry `cronitor.monitor` and `cronitor.series` tags linking them to the monitor run.
+
+```ruby
+# Job monitoring with only an API key: add the middleware yourself.
+Sidekiq.configure_server do |config|
+  config.server_middleware do |chain|
+    chain.add Cronitor::Sidekiq::ServerMiddleware
+  end
+end
+```
 
 ```ruby
 class BillingWorker
@@ -367,7 +380,7 @@ Cronitor::Sidekiq::PeriodicJobs.sync_schedule!
 Cronitor::Sidekiq::SidekiqScheduler.sync_schedule!
 ```
 
-**Migrating from `sidekiq-cronitor`**: remove `gem 'sidekiq-cronitor'` from your `Gemfile` (or keep it temporarily as a deprecated compatibility shim) and remove any manual `Sidekiq::Cronitor::ServerMiddleware` registration — `Cronitor::Sidekiq::ServerMiddleware` is auto-registered with the same `sidekiq_options` and `Cronitor.auto_discover_sidekiq` behavior.
+**Migrating from `sidekiq-cronitor`**: remove `gem 'sidekiq-cronitor'` from your `Gemfile` (or keep it temporarily as a deprecated compatibility shim) and replace the manual `Sidekiq::Cronitor::ServerMiddleware` registration with `Cronitor::Sidekiq::ServerMiddleware` (same `sidekiq_options` and `Cronitor.auto_discover_sidekiq` behavior). If you set `Cronitor.ingest_key`, you can remove the registration: the auto-registered middleware then sends the pings.
 
 ## Configuring Monitors
 
@@ -574,7 +587,7 @@ Version 6.0 adds error tracking and changes these existing behaviors:
 - **`Cronitor.job` returns the value of its block.** It used to return the result of the `complete` ping (`true` or `false`). If you checked that return value, call `Cronitor::Monitor#ping` yourself.
 - **Timeouts set through the environment take effect.** `CRONITOR_TIMEOUT` and `CRONITOR_PING_TIMEOUT` used to be kept as Strings, which the HTTP client ignored (requests ran with its 60 second default), and `Cronitor.apply_config` raised with `CRONITOR_TIMEOUT` set. `Cronitor.timeout` and `Cronitor.ingest_timeout` now always return a positive number and fall back to their defaults (10 and 5 seconds) for any other value.
 
-Nothing else changes until you set `Cronitor.ingest_key` (`CRONITOR_INGEST_KEY`): without it no error events are sent and no background thread is started.
+Nothing else changes until you set `Cronitor.ingest_key` (`CRONITOR_INGEST_KEY`): without it no error events are sent, no background thread is started, and the built-in Sidekiq middleware sends no pings unless you add it to the Sidekiq middleware chain yourself. After you set an ingest key in an application that also has `Cronitor.api_key` and Sidekiq, every Sidekiq worker class is monitored with `run`, `complete` and `fail` pings (see [Sidekiq](#sidekiq)).
 
 ## Contributing
 

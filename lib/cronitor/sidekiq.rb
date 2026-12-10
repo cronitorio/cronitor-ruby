@@ -83,6 +83,20 @@ module Cronitor
         @auto_installed == true
       end
 
+      # True when ServerMiddleware is in the chain only because Cronitor::Sidekiq put it there. False
+      # when the application added it (again) itself.
+      def auto_installed_only?(config = nil)
+        return false unless @auto_installed
+
+        chain = live_server_middleware_chain(config)
+        return true if chain.nil? || @auto_installed_entry.nil?
+
+        entry = find_chain_entry(chain, ServerMiddleware)
+        entry.nil? || entry.equal?(@auto_installed_entry)
+      rescue StandardError
+        true
+      end
+
       def live_server_middleware_chain(config = nil)
         if config && config.respond_to?(:server_middleware)
           chain = config.server_middleware
@@ -169,6 +183,7 @@ module Cronitor
 
       def call(_worker, job_payload, queue)
         return yield if subclass_in_chain?
+        return yield if dormant?
 
         legacy_present = legacy_middleware_in_chain?
         monitored = should_ping?(job_payload)
@@ -202,6 +217,15 @@ module Cronitor
       end
 
       private
+
+      # The middleware that Cronitor::Sidekiq registers by itself does nothing until an ingest key is
+      # set: no pings, no monitors, no scope. An application with only an API key keeps the behavior
+      # of cronitor 6.0.0. An application that adds the middleware itself gets pings with only an API key.
+      def dormant?
+        return false if Cronitor.ingest_key_configured?
+
+        instance_of?(ServerMiddleware) && Cronitor::Sidekiq.auto_installed_only?(config)
+      end
 
       def subclass_in_chain?
         other_chain_classes.any? do |klass|

@@ -488,6 +488,97 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'Sidekiq integration without an ingest key' do
+    def job_payload
+      { 'class' => 'BillingWorker', 'queue' => 'critical', 'args' => [42], 'jid' => 'jid_123456', 'retry' => true }
+    end
+
+    def middleware
+      Cronitor::Sidekiq::ServerMiddleware.new
+    end
+
+    let(:chain) do
+      entry_class = Struct.new(:klass)
+      Class.new do
+        attr_reader :entries
+
+        define_method(:initialize) { @entries = [] }
+        define_method(:exists?) { |klass| @entries.any? { |entry| entry.klass == klass } }
+        define_method(:remove) { |klass| @entries.reject! { |entry| entry.klass == klass } }
+        define_method(:add) do |klass|
+          remove(klass)
+          @entries << entry_class.new(klass)
+        end
+      end.new
+    end
+    let(:ping_calls) { [] }
+
+    before do
+      server_chain = chain
+      fake_config = double('SidekiqConfig')
+      allow(fake_config).to receive(:server_middleware).and_yield(server_chain)
+      fake_sidekiq = Module.new
+      fake_sidekiq.define_singleton_method(:configure_server) { |&blk| blk.call(fake_config) }
+      fake_sidekiq.define_singleton_method(:server_middleware) { server_chain }
+      stub_const('Sidekiq', fake_sidekiq)
+
+      calls = ping_calls
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) do |monitor, params|
+        calls << [monitor.key, params[:state]]
+        true
+      end
+      Cronitor.api_key = 'api_key_123'
+      Cronitor.ingest_key = nil
+    end
+
+    it 'sends no pings and no events from the middleware that registered itself' do
+      Cronitor::Sidekiq.install!
+      expect(chain.entries.map(&:klass)).to eq([Cronitor::Sidekiq::ServerMiddleware])
+
+      expect(middleware.call(nil, job_payload, 'critical') { :ok }).to eq(:ok)
+      expect do
+        middleware.call(nil, job_payload, 'critical') { raise RuntimeError, 'stripe down' }
+      end.to raise_error(RuntimeError, 'stripe down')
+
+      expect(ping_calls).to be_empty
+      expect(captured_events).to be_empty
+    end
+
+    it 'sends pings as soon as an ingest key is set' do
+      Cronitor::Sidekiq.install!
+      Cronitor.ingest_key = 'ing_test_integrations'
+
+      middleware.call(nil, job_payload, 'critical') { :ok }
+
+      expect(ping_calls).to eq([%w[BillingWorker run], %w[BillingWorker complete]])
+    end
+
+    it 'sends pings when the application adds the middleware itself' do
+      Cronitor::Sidekiq.install!
+      chain.add(Cronitor::Sidekiq::ServerMiddleware)
+
+      middleware.call(nil, job_payload, 'critical') { :ok }
+      expect do
+        middleware.call(nil, job_payload, 'critical') { raise RuntimeError, 'stripe down' }
+      end.to raise_error(RuntimeError, 'stripe down')
+
+      expect(ping_calls).to eq(
+        [%w[BillingWorker run], %w[BillingWorker complete], %w[BillingWorker run], %w[BillingWorker fail]]
+      )
+      expect(captured_events).to be_empty
+    end
+
+    it 'sends pings from a subclass that the application adds' do
+      subclass = Class.new(Cronitor::Sidekiq::ServerMiddleware)
+      Cronitor::Sidekiq.install!
+      chain.add(subclass)
+
+      subclass.new.call(nil, job_payload, 'critical') { :ok }
+
+      expect(ping_calls).to eq([%w[BillingWorker run], %w[BillingWorker complete]])
+    end
+  end
+
   describe 'ActiveJob integration and Cronitor::ActiveJob concern' do
     let(:base_job_class) do
       Class.new do

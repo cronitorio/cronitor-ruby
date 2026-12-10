@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # End-to-end check against a real Sidekiq server process and Redis: start `sidekiq`, enqueue jobs and
-# count the envelopes a local sink receives. Needs REDIS_URL; skipped when Sidekiq is not in the bundle.
+# look at the requests that a local sink receives. Needs REDIS_URL; skipped when Sidekiq is not in the bundle.
 begin
   require 'sidekiq'
 rescue LoadError
@@ -19,6 +19,8 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
   let(:received) { Queue.new }
   let(:sink) { TCPServer.new('127.0.0.1', 0) }
   let(:log_path) { File.join(Dir.mktmpdir('cronitor-sidekiq-spec'), 'sidekiq.log') }
+
+  before { skip 'REDIS_URL is not set' unless ENV['REDIS_URL'] }
 
   def serve(server, queue)
     Thread.new do
@@ -45,49 +47,84 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
     yield
   end
 
+  def log
+    File.exist?(log_path) ? File.read(log_path) : ''
+  end
+
   def event_from(body)
     envelope = Zlib::GzipReader.new(StringIO.new(body)).read
     JSON.parse(envelope.lines[2])
   end
 
-  it 'registers the server middleware by itself and sends exactly one event per failed job' do
-    skip 'REDIS_URL is not set' unless ENV['REDIS_URL']
-
+  # Starts a Sidekiq server with the given Cronitor settings, runs one job that succeeds and one job
+  # that fails, and returns the requests that the sink received.
+  def run_jobs(settings)
     thread = serve(sink, received)
     env = {
-      'CRONITOR_INGEST_KEY' => '0123456789abcdef0123456789abcdef',
-      'CRONITOR_INGEST_URL' => "http://127.0.0.1:#{sink.addr[1]}",
+      'CRONITOR_INGEST_KEY' => nil,
       'CRONITOR_API_KEY' => nil,
+      'CRONITOR_INGEST_URL' => "http://127.0.0.1:#{sink.addr[1]}",
       'RUBYOPT' => "-I#{File.expand_path('../../lib', __dir__)}"
-    }
+    }.merge(settings)
     worker = File.expand_path('support/sidekiq_worker.rb', __dir__)
     pid = Process.spawn(env, 'bundle', 'exec', 'sidekiq', '-r', worker, '-q', 'cronitor_spec', '-c', '1',
                         '-e', 'production', out: log_path, err: log_path)
     begin
-      booted = wait_for(60) { File.exist?(log_path) && File.read(log_path).include?('CRONITOR_SPEC middleware=') }
-      expect(booted).to be(true), "sidekiq did not boot:\n#{File.exist?(log_path) ? File.read(log_path) : ''}"
-      expect(File.read(log_path)).to match(/CRONITOR_SPEC middleware=.*Cronitor::Sidekiq::ServerMiddleware/)
+      booted = wait_for(60) { log.include?('CRONITOR_SPEC middleware=') }
+      expect(booted).to be(true), "sidekiq did not boot:\n#{log}"
 
       Sidekiq::Client.push('class' => 'CronitorSpecOkWorker', 'args' => [], 'queue' => 'cronitor_spec',
                            'retry' => false)
       Sidekiq::Client.push('class' => 'CronitorSpecFailingWorker', 'args' => ['ada@example.com'],
                            'queue' => 'cronitor_spec', 'retry' => false)
 
-      wait_for(30) { !received.empty? }
-      sleep 2 # a duplicate would arrive right after the first event
+      done = wait_for(30) { log.scan('CRONITOR_SPEC performed').length == 2 }
+      expect(done).to be(true), "the jobs did not run:\n#{log}"
+      sleep 2 # a ping, an event or a duplicate would arrive right after the job
     ensure
       Process.kill('TERM', pid)
       Process.wait(pid)
       sink.close
       thread.kill
     end
+    Array.new(received.size) { received.pop }
+  end
 
-    requests = Array.new(received.size) { received.pop }
-    expect(requests.length).to eq(1), File.read(log_path)
+  it 'registers the server middleware by itself and sends exactly one event per failed job' do
+    requests = run_jobs('CRONITOR_INGEST_KEY' => '0123456789abcdef0123456789abcdef')
+
+    expect(log).to match(/CRONITOR_SPEC middleware=.*Cronitor::Sidekiq::ServerMiddleware/)
+    expect(requests.length).to eq(1), log
     request_line, body = requests.first
     expect(request_line).to start_with('POST /e')
     event = event_from(body)
     expect(event['exception']['values'].last['mechanism']['type']).to eq('sidekiq')
     expect(event['transaction']).to eq('Sidekiq/CronitorSpecFailingWorker')
+  end
+
+  it 'sends nothing with only an API key: no ping, no monitor, no event' do
+    requests = run_jobs('CRONITOR_API_KEY' => 'fake_api_key_spec')
+
+    expect(log).to match(/CRONITOR_SPEC middleware=.*Cronitor::Sidekiq::ServerMiddleware/)
+    expect(requests).to be_empty, "#{requests.map(&:first).inspect}\n#{log}"
+  end
+
+  it 'sends pings with only an API key when the application adds the middleware itself' do
+    requests = run_jobs('CRONITOR_API_KEY' => 'fake_api_key_spec', 'CRONITOR_SPEC_ADD_MIDDLEWARE' => '1')
+
+    pings = requests.map(&:first).map { |line| line[%r{/p/fake_api_key_spec/(\w+\?state=\w+)}, 1] }
+    expect(pings).to contain_exactly(
+      'CronitorSpecOkWorker?state=run', 'CronitorSpecOkWorker?state=complete',
+      'CronitorSpecFailingWorker?state=run', 'CronitorSpecFailingWorker?state=fail'
+    )
+  end
+
+  it 'sends pings and one event with an API key and an ingest key' do
+    requests = run_jobs('CRONITOR_API_KEY' => 'fake_api_key_spec',
+                        'CRONITOR_INGEST_KEY' => '0123456789abcdef0123456789abcdef')
+
+    lines = requests.map(&:first)
+    expect(lines.grep(%r{\AGET /p/fake_api_key_spec/}).length).to eq(4), lines.inspect
+    expect(lines.grep(%r{\APOST /e}).length).to eq(1), lines.inspect
   end
 end

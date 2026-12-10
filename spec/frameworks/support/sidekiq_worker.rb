@@ -5,6 +5,10 @@
 require 'cronitor'
 
 Sidekiq.configure_server do |config|
+  if ENV['CRONITOR_SPEC_ADD_MIDDLEWARE'] == '1'
+    config.server_middleware { |chain| chain.add Cronitor::Sidekiq::ServerMiddleware }
+  end
+
   config.on(:startup) do
     chain = config.respond_to?(:server_middleware) ? config.server_middleware : Sidekiq.server_middleware
     $stdout.puts "CRONITOR_SPEC middleware=#{chain.map { |entry| entry.klass.name }.join(',')}"
@@ -18,6 +22,9 @@ class CronitorSpecFailingWorker
 
   def perform(_email)
     raise IOError.new('charge failed in sidekiq')
+  ensure
+    $stdout.puts 'CRONITOR_SPEC performed CronitorSpecFailingWorker'
+    $stdout.flush
   end
 end
 
@@ -25,5 +32,8 @@ class CronitorSpecOkWorker
   include Sidekiq::Worker
   sidekiq_options retry: false, queue: 'cronitor_spec'
 
-  def perform; end
+  def perform
+    $stdout.puts 'CRONITOR_SPEC performed CronitorSpecOkWorker'
+    $stdout.flush
+  end
 end
