@@ -1377,6 +1377,85 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'literals in the SQL text of a Rails breadcrumb' do
+    def mask(sql)
+      Cronitor::Filtering.mask_sql_literals(sql)
+    end
+
+    def sql_crumb(sql)
+      Cronitor::Rails::Notifications.send(:record_event, 'sql.active_record', Time.now, { name: 'User Load', sql: sql })
+      Cronitor.capture_message('probe')
+      captured_events.last['breadcrumbs']['values'].last
+    end
+
+    it 'sends the SQL text with ? in place of string and numeric literals, with both settings' do
+      sql = %q(SELECT "users".* FROM "users" WHERE email = 'jane@mail.example.test' AND age > 41 AND "users"."id" = $1 LIMIT 10)
+      [false, true].each do |pii|
+        Cronitor.send_default_pii = pii
+        Cronitor::Scope.reset!
+
+        expect(sql_crumb(sql)['data']).to eq(
+          'name' => 'User Load',
+          'sql' => 'SELECT "users".* FROM "users" WHERE email = ? AND age > ? AND "users"."id" = $1 LIMIT ?'
+        )
+      end
+    end
+
+    it 'keeps identifiers, keywords and placeholders' do
+      kept = ['SELECT `users`.`id`, t1.col_2 FROM `users` AS t1 WHERE a = ? AND b = :name AND c = $12',
+              'INSERT INTO "orders" ("user_id", "total") VALUES ($1, $2) RETURNING "id"',
+              "UPDATE users2 SET x = y\nWHERE z IS NULL"]
+      kept.each { |sql| expect(mask(sql)).to eq(sql) }
+    end
+
+    it 'replaces every form of a literal' do
+      expect(mask("a = 'it''s' AND b = '' AND c = 'x'")).to eq('a = ? AND b = ? AND c = ?')
+      expect(mask('a IN (1, 2.5, -3, 1e10, 0xFF) OFFSET 20')).to eq('a IN (?, ?, -?, ?, ?) OFFSET ?')
+      expect(mask("a = 'multi\nline' AND d = '2026-01-01'::date")).to eq('a = ? AND d = ?::date')
+      expect(mask("a = $$dollar 'quoted'$$ AND b = $tag$x $$ y$tag$ AND c = $1")).to eq('a = ? AND b = ? AND c = $1')
+      expect(mask("a = E'x' AND b = N'y'")).to eq('a = E? AND b = N?')
+      expect(mask('name = "Jane Doe" AND mail = "jane@mail.example.test"')).to eq('name = ? AND mail = ?')
+    end
+
+    it 'replaces a literal that does not end' do
+      expect(mask("a = 1 AND b = 'cut in the mid")).to eq('a = ? AND b = ?')
+      expect(mask('a = $$never closed')).to eq('a = ?')
+      expect(mask("a = 'x' AND b = 'ends with a backslash\\")).to eq('a = ? AND b = ?')
+    end
+
+    it 'sends nothing after a literal with a backslash before a quote, which ends in a different place in each database' do
+      mysql = "name = 'O\\'Brien' AND note = 'secretnote' AND id = 5"
+      postgres = "path = 'C:\\' AND note = 'secretnote' AND id = 5"
+
+      expect(mask(mysql)).to eq('name = ?')
+      expect(mask(postgres)).to eq('path = ?')
+      expect(mask("a = 'back\\\\slash' AND b = 2")).to eq('a = ? AND b = ?')
+    end
+
+    it 'cuts a long statement before it looks for literals' do
+      crumb = sql_crumb("SELECT 1 FROM t WHERE a = '#{'x' * 5_000}secret-tail' AND b = 'secret-b'")
+
+      expect(crumb['data']['sql']).to eq('SELECT ? FROM t WHERE a = ?')
+    end
+
+    it 'sends no SQL text that it cannot read' do
+      expect(mask("a = '\xFF\xFE' AND b = 1".dup.force_encoding('UTF-8'))).not_to include("\xFF".dup.force_encoding('UTF-8'))
+      expect(mask(nil)).to be_nil
+    end
+
+    it 'looks for literals in linear time' do
+      hostile = ["'" * 100_000, "''" * 50_000, "'a" * 50_000, "\\'" * 50_000, "'\\" * 50_000, "'#{'\\' * 100_000}", '"' * 100_000,
+                 '"a' * 50_000, '$' * 100_000, '$a$' * 34_000, '$$a' * 34_000, '1' * 100_000, '1.' * 50_000, '1e' * 50_000,
+                 "'#{'a' * 100_000}", '`' * 100_000, "a'b\"c" * 20_000, "-- it's\n" * 12_500]
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      hostile.each { |text| mask(text) }
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(hostile.map(&:bytesize).min).to be >= 100_000
+      expect(elapsed).to be < 5.0
+    end
+  end
+
   describe 'one-time codes in a query string' do
     let(:app_logger) { Logger.new(StringIO.new) }
 

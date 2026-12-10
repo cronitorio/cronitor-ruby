@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'strscan'
 require 'uri'
 
 module Cronitor
@@ -26,6 +27,15 @@ module Cronitor
     IPV4_RE = /(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)/.freeze
     IPV6_FULL_RE = /(?<![\w:.])(?:\h{1,4}:){7}\h{1,4}(?![\w:])/.freeze
     IPV6_SHORT_RE = /(?<![\w:.])(?:\h{1,4}(?::\h{1,4}){0,6})?::(?:\h{1,4}(?::\h{1,4}){0,6})?(?![\w:])/.freeze
+    # The parts of an SQL text. A string in single quotes is read two times: with the standard rule
+    # (only '' is a quote inside the string) and with the MySQL rule (a backslash also escapes).
+    SQL_KEPT_RE = /[^'"`$[:alnum:]_]+|[[:alpha:]_][[:alnum:]_$]*|\$\d+|`[^`]*(?:`|\z)/.freeze
+    SQL_NUMBER_RE = /\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?[[:alnum:]_]*/.freeze
+    SQL_STRING_RE = /'(?:[^']|'')*(?:'|\z)/m.freeze
+    SQL_BACKSLASH_STRING_RE = /'(?:[^'\\]|''|\\.|\\\z)*(?:'|\z)/m.freeze
+    SQL_QUOTED_NAME_RE = /"(?:[^"]|"")*(?:"|\z)/m.freeze
+    SQL_NAME_RE = /\A"[[:alpha:]_][[:alnum:]_$]*"\z/.freeze
+    SQL_DOLLAR_QUOTE_RE = /\$(?:[[:alpha:]_][[:alnum:]_]*)?\$/.freeze
     ACTIVE_JOB_ARGS_RE = /\s+with arguments:.*\z/m.freeze
     PARAMETERS_PREFIX_RE = /\bParameters:\s*/.freeze
     PARAMETERS_HASH_RE = /(\bParameters:\s*)\{.*$/.freeze
@@ -352,6 +362,22 @@ module Cronitor
         text
       end
 
+      # Replaces the string and numeric literals of an SQL text with "?". Names, keywords and
+      # placeholders stay. A string in double quotes stays only when it reads like a name. When a
+      # string in single quotes has a backslash before a quote, MySQL and PostgreSQL end it in
+      # different places; the text then stops after that literal.
+      def mask_sql_literals(sql)
+        return sql unless sql.is_a?(String) && !sql.empty?
+        return FILTERED unless sql.valid_encoding?
+
+        out = +''
+        scanner = StringScanner.new(sql)
+        out << sql_token(scanner) until scanner.eos?
+        out
+      rescue StandardError
+        FILTERED
+      end
+
       # The types of job arguments, for an event that must not carry the values: "String", "Integer",
       # "Hash(2)" for a Hash with two keys, "Array(3)" for an Array with three items.
       def argument_types(args, max_items: DEFAULT_MAX_ITEMS)
@@ -363,6 +389,33 @@ module Cronitor
       end
 
       # "a=1&b=2&flag" as "a=[Filtered]&b=[Filtered]&flag": the names stay, the values do not.
+      def sql_token(scanner)
+        if (kept = scanner.scan(SQL_KEPT_RE))
+          kept
+        elsif scanner.scan(SQL_NUMBER_RE)
+          '?'
+        elsif (name = scanner.scan(SQL_QUOTED_NAME_RE))
+          SQL_NAME_RE.match?(name) ? name : '?'
+        elsif scanner.check(SQL_STRING_RE)
+          sql_string_token(scanner)
+        elsif (tag = scanner.scan(SQL_DOLLAR_QUOTE_RE))
+          scanner.terminate unless scanner.scan_until(Regexp.new(Regexp.escape(tag)))
+          '?'
+        else
+          scanner.getch
+        end
+      end
+
+      def sql_string_token(scanner)
+        standard = scanner.check(SQL_STRING_RE)
+        if standard.bytesize == scanner.check(SQL_BACKSLASH_STRING_RE).bytesize
+          scanner.pos += standard.bytesize
+        else
+          scanner.terminate
+        end
+        '?'
+      end
+
       def mask_query_values(str)
         str.split('&', -1).map do |segment|
           key, value = segment.split('=', 2)

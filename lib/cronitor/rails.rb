@@ -242,7 +242,7 @@ module Cronitor
 
           data = {}
           data['name'] = payload[:name].to_s if payload[:name]
-          data['sql'] = Filtering.truncate(payload[:sql].to_s, MAX_SQL_LENGTH) if payload[:sql]
+          data['sql'] = Filtering.mask_sql_literals(Filtering.truncate(payload[:sql].to_s, MAX_SQL_LENGTH)) if payload[:sql]
           data.empty? ? nil : data
         end
 
