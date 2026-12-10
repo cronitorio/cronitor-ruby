@@ -305,7 +305,7 @@ class App < Sinatra::Base
 end
 ```
 
-When Sinatra matches a route (`env['sinatra.route']`), `transaction` is set to the route pattern (for example `"/orders/:id/charge"`). Both raised exceptions and 5xx errors caught by Sinatra (`env['sinatra.error']`) are captured.
+When Sinatra matches a route (`env['sinatra.route']`), `transaction` is the route pattern (for example `"/orders/:id/charge"`). This holds for an unhandled error and for `Cronitor.capture_message` or `Cronitor.capture_exception` inside the route. An event that is captured before Sinatra matches a route (for example in a `before` filter), or in a Rack application without a router, has the request path as `transaction`. A transaction that your code sets on the scope is kept. Both raised exceptions and 5xx errors caught by Sinatra (`env['sinatra.error']`) are captured.
 
 ### Rails
 

@@ -261,7 +261,7 @@ module Cronitor
     end
 
     def transaction
-      with_lock { @transaction }
+      with_lock { current_transaction }
     end
 
     def request
@@ -348,6 +348,7 @@ module Cronitor
       with_lock do
         @transaction = name.nil? ? nil : name.to_s
         @transaction_set = true
+        @transaction_source = nil
       end
     rescue StandardError => e
       scope_change_failed(e)
@@ -382,6 +383,13 @@ module Cronitor
       @breadcrumbs.clear
     end
 
+    # For integrations. The callable returns a better name for the transaction when it knows one, for
+    # example the route pattern of the request, or nil. The scope asks it each time the transaction
+    # is read, until the application or the integration sets a transaction.
+    def transaction_source=(callable)
+      with_lock { @transaction_source = callable }
+    end
+
     def clear
       with_lock { reset_fields }
       @breadcrumbs.clear
@@ -406,8 +414,9 @@ module Cronitor
           unset_contexts: @unset_contexts.dup,
           extra: @extra.dup,
           breadcrumbs: @breadcrumbs.to_a,
-          transaction: @transaction,
+          transaction: current_transaction,
           transaction_set: @transaction_set,
+          transaction_source: @transaction_source,
           request: @request ? deep_dup(@request) : nil,
           request_set: @request_set
         }
@@ -429,6 +438,7 @@ module Cronitor
       @breadcrumbs = BreadcrumbBuffer.new(snap[:breadcrumbs])
       @transaction = snap[:transaction]
       @transaction_set = snap[:transaction_set]
+      @transaction_source = snap[:transaction_source]
       @request = snap[:request]
       @request_set = snap[:request_set]
     end
@@ -447,6 +457,15 @@ module Cronitor
       yield
     end
 
+    def current_transaction
+      return @transaction if @transaction_source.nil?
+
+      name = @transaction_source.call
+      name.nil? || name.to_s.empty? ? @transaction : name.to_s
+    rescue StandardError
+      @transaction
+    end
+
     def reset_fields
       @user = {}
       @user_set = false
@@ -456,6 +475,7 @@ module Cronitor
       @extra = {}
       @transaction = nil
       @transaction_set = false
+      @transaction_source = nil
       @request = nil
       @request_set = false
     end

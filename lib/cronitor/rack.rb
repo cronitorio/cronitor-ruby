@@ -374,6 +374,9 @@ module Cronitor
 
         txn = initial_transaction(env)
         scope.transaction = txn unless txn.nil? || txn.empty?
+        # The route is not known yet. An event that is captured while the application handles the
+        # request asks for it then.
+        scope.transaction_source = -> { resolved_transaction(env) }
 
         apply_client_ip(scope, env)
         txn

@@ -111,5 +111,41 @@ RSpec.describe 'Rack integration against real Rack' do
       expect(events.first['request']).to include('method' => 'POST', 'url' => 'http://example.org/orders/17/notice')
       expect_no_pii(events.first)
     end
+
+    it 'uses the Sinatra route pattern as transaction for a message and a handled error in a route' do
+      sinatra_app = Class.new(Sinatra::Base) do
+        use Cronitor::Rack::CaptureExceptions
+        set :environment, :production
+        set :host_authorization, { permitted_hosts: [] } if Sinatra::VERSION >= '4'
+        before { Cronitor.capture_message('before filter') }
+
+        get('/orders/:id/notice') do
+          Cronitor.capture_message('stock is low')
+          begin
+            raise KeyError.new('no stock')
+          rescue KeyError => e
+            Cronitor.capture_exception(e)
+          end
+          Cronitor.with_scope { Cronitor.capture_message('in a nested scope') }
+          'noticed'
+        end
+        get('/orders/:id/named') do
+          Cronitor::Scope.current.transaction = 'orders#named'
+          Cronitor.capture_message('named by the application')
+          'named'
+        end
+      end
+
+      request = Rack::MockRequest.new(sinatra_app)
+      expect(request.get('/orders/17/notice').status).to eq(200)
+      expect(request.get('/orders/18/named').status).to eq(200)
+
+      names = events.map { |event| [event.dig('message', 'formatted') || 'error', event['transaction']] }
+      expect(names).to eq(
+        [['before filter', '/orders/17/notice'], ['stock is low', '/orders/:id/notice'],
+         ['error', '/orders/:id/notice'], ['in a nested scope', '/orders/:id/notice'],
+         ['before filter', '/orders/18/named'], ['named by the application', 'orders#named']]
+      )
+    end
   end
 end
