@@ -97,7 +97,7 @@ RSpec.describe 'Cronitor framework integrations' do
       req = event['request']
       expect(req['url']).to eq('https://shop.example.com/orders/42')
       expect(req['method']).to eq('POST')
-      expect(req['query_string']).to eq('page=2&api_key=[Filtered]')
+      expect(req['query_string']).to eq('page=[Filtered]&api_key=[Filtered]')
       expect(req).not_to have_key('data')
       expect(req['env']).to eq('SERVER_NAME' => 'shop.example.com', 'SERVER_PORT' => '443')
       expect(req).not_to have_key('cookies')
@@ -1194,6 +1194,109 @@ RSpec.describe 'Cronitor framework integrations' do
       text = crumb_messages.join("\n")
       expect(text).not_to match(/tokenvalue987|hunter2|4111 1111|dbpass55|203\.0\.113\.9/)
       expect(text).to include('for [Filtered] at', 'token=[Filtered]')
+    end
+  end
+
+  describe 'query values without send_default_pii' do
+    let(:app_logger) { Logger.new(StringIO.new) }
+
+    def query
+      'email=jane%40example.test&phone=%2B15550100&page=2&token=tokvalue1&flag&empty=&tags[]=a&tags[]=b'
+    end
+
+    def masked
+      'email=[Filtered]&phone=[Filtered]&page=[Filtered]&token=[Filtered]&flag&empty=&tags[]=[Filtered]&tags[]=[Filtered]'
+    end
+
+    def values
+      /jane|example\.test|15550100|tokvalue1|page=2|=a\b|=b\b/
+    end
+
+    it 'keeps the names and replaces every value of a query string' do
+      expect(Cronitor::Filtering.filter_query_string(query)).to eq(masked)
+      expect(Cronitor::Filtering.filter_path("/orders?#{query}")).to eq("/orders?#{masked}")
+      expect(Cronitor::Filtering.filter_url("https://shop.example.com/orders?#{query}#frag"))
+        .to eq("https://shop.example.com/orders?#{masked}")
+      expect(Cronitor::Filtering.filter_query_string('flag')).to eq('flag')
+      expect(Cronitor::Filtering.filter_query_string('')).to be_nil
+    end
+
+    it 'keeps the values with send_default_pii on, except those of sensitive names' do
+      Cronitor.send_default_pii = true
+
+      expect(Cronitor::Filtering.filter_query_string('email=jane%40example.test&page=2&token=tokvalue1&flag'))
+        .to eq('email=jane@example.test&page=2&token=[Filtered]&flag')
+    end
+
+    it 'sends no query value of the request in request.query_string, a header URL or a Rails breadcrumb' do
+      app = Cronitor::Rack::CaptureExceptions.new(lambda do |_env|
+        app_logger.info(%(Started GET "/orders?#{query}" for 203.0.113.9 at 2026-01-01 10:00:00 +0000))
+        Cronitor::Rails::Notifications.send(
+          :record_event, 'process_action.action_controller', Time.now,
+          { controller: 'OrdersController', action: 'index', status: 500, method: 'GET', path: "/orders?#{query}" }
+        )
+        raise 'query probe'
+      end)
+      env = Rack::MockRequest.env_for(
+        "https://shop.example.com/orders?#{query}",
+        'HTTP_REFERER' => "https://shop.example.com/search?#{query}", 'HTTP_X_ORIGINAL_URL' => "/orders?#{query}"
+      )
+
+      expect { app.call(env) }.to raise_error(RuntimeError, 'query probe')
+
+      event = captured_events.first
+      expect(JSON.generate(event.values_at('request', 'breadcrumbs', 'transaction', 'tags', 'extra'))).not_to match(values)
+      expect(event['request']['query_string']).to eq(masked)
+      expect(event['request']['url']).to eq('https://shop.example.com/orders')
+      expect(event['request']['headers']['Referer']).to eq("https://shop.example.com/search?#{masked}")
+      expect(event['request']['headers']['X-Original-Url']).to eq("/orders?#{masked}")
+      expect(event['transaction']).to eq('/orders')
+      crumbs = event['breadcrumbs']['values']
+      expect(crumbs.first['message']).to eq(%(Started GET "/orders?#{masked}" for [Filtered] at 2026-01-01 10:00:00 +0000))
+      expect(crumbs.last['data']['path']).to eq("/orders?#{masked}")
+    end
+
+    it 'records an outbound HTTP request without its query string, with both settings' do
+      webmock = defined?(WebMock) && WebMock.respond_to?(:disable!)
+      WebMock.disable! if webmock
+      server = TCPServer.new('127.0.0.1', 0)
+      responder = Thread.new do
+        2.times do
+          client = server.accept
+          head = +''
+          head << client.readpartial(4096) until head.include?("\r\n\r\n")
+          client.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+          client.close
+        end
+      end
+
+      [false, true].each do |pii|
+        Cronitor.send_default_pii = pii
+        Cronitor::Scope.reset!
+        Net::HTTP.start('127.0.0.1', server.addr[1]) do |http|
+          http.request(Net::HTTP::Get.new('/v1/users?email=jane%40example.test&token=tokvalue1'))
+        end
+        Cronitor.capture_message('probe')
+
+        crumb = captured_events.last['breadcrumbs']['values'].last
+        expect(crumb['data']).to eq('method' => 'GET', 'url' => "http://127.0.0.1:#{server.addr[1]}/v1/users",
+                                    'status_code' => 200)
+      end
+    ensure
+      responder&.join(5)
+      server&.close
+      WebMock.enable! if webmock
+    end
+
+    it 'masks the query of a Started line in linear time' do
+      hostile = ['Started GET "' * 8_000, %(Started GET "/x?#{'a=1&' * 25_000}), %(Started GET "/x?#{'?' * 100_000}" for 1.2.3.4),
+                 "Started #{'A ' * 50_000}", "Started GET #{'"' * 100_000}"]
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      hostile.each { |text| Cronitor::Filtering.scrub_log_message(text, pii: false) }
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(hostile.map(&:bytesize).min).to be >= 100_000
+      expect(elapsed).to be < 5.0
     end
   end
 

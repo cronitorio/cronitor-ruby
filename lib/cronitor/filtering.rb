@@ -18,6 +18,7 @@ module Cronitor
     AUTH_SCHEME_RE = /\G(?:Bearer|Basic|Token)[ \t]+/i.freeze
     URL_SCHEME_RE = %r{\A[a-z][a-z0-9+.\-]*://}i.freeze
     URI_USERINFO_STRIP_RE = %r{([a-z][a-z0-9+.\-]*://)([^\s/@"'<>]+)@}i.freeze
+    STARTED_QUERY_RE = /(\bStarted\s+[A-Z]+\s+"[^"?]*\?)([^"]*)(?=")/.freeze
     STARTED_IP_RE = /(\bStarted\s+[A-Z]+\s+"[^"]*"\s+for\s+)(\[?[0-9a-fA-F:.]+\]?)(?=\s|\z)/.freeze
     ACTIVE_JOB_ARGS_RE = /\s+with arguments:.*\z/m.freeze
     PARAMETERS_PREFIX_RE = /\bParameters:\s*/.freeze
@@ -238,10 +239,14 @@ module Cronitor
         {}
       end
 
-      def filter_query_string(raw_query, use_rails_filter: true)
+      # The query string of the request of the application. Without send_default_pii every parameter
+      # keeps its name and loses its value. With it, the values of sensitive names are replaced.
+      def filter_query_string(raw_query, use_rails_filter: true, pii: Cronitor.send_default_pii)
         return nil if raw_query.nil? || raw_query.to_s.empty?
 
         str = raw_query.to_s
+        return mask_query_values(str) unless pii
+
         parsed = parse_query(str)
         if parsed.is_a?(Hash) && !parsed.empty?
           filtered = filter_hash(parsed, use_rails_filter: use_rails_filter, query: true)
@@ -254,41 +259,43 @@ module Cronitor
         filter_raw_query_pairs(raw_query.to_s)
       end
 
-      def filter_path(raw_path, use_rails_filter: true)
+      def filter_path(raw_path, use_rails_filter: true, pii: Cronitor.send_default_pii)
         return nil if raw_path.nil?
 
         path_str = raw_path.to_s
         base, query = path_str.split('?', 2)
         return base if query.nil? || query.empty?
 
-        filtered = filter_query_string(query, use_rails_filter: use_rails_filter)
+        filtered = filter_query_string(query, use_rails_filter: use_rails_filter, pii: pii)
         filtered ? "#{base}?#{filtered}" : base
       rescue StandardError
         raw_path.to_s.split('?', 2).first
       end
 
       # A URL without userinfo and without fragment, with the query filtered like a request query.
-      def filter_url(raw_url, use_rails_filter: true)
+      def filter_url(raw_url, use_rails_filter: true, pii: Cronitor.send_default_pii)
         return raw_url unless raw_url.is_a?(String) && !raw_url.empty?
 
         str = raw_url.gsub(URI_USERINFO_STRIP_RE, '\1')
         base, query = str.split('#', 2).first.to_s.split('?', 2)
         return base.to_s if query.nil? || query.empty?
 
-        filtered = filter_query_string(query, use_rails_filter: use_rails_filter)
+        filtered = filter_query_string(query, use_rails_filter: use_rails_filter, pii: pii)
         filtered ? "#{base}?#{filtered}" : base
       rescue StandardError
         FILTERED
       end
 
       # Removes secrets from a log line: URL credentials, values of sensitive keys and card numbers.
-      # When send_default_pii is false it also removes the client IP of a Rails "Started" line, the
-      # arguments of an ActiveJob line and the request parameters of a Rails "Parameters:" line.
+      # When send_default_pii is false it also removes the client IP and the query values of a Rails
+      # "Started" line, the arguments of an ActiveJob line and the request parameters of a Rails
+      # "Parameters:" line.
       def scrub_log_message(text, pii: Cronitor.send_default_pii)
         return text unless text.is_a?(String) && !text.empty?
 
         result = text
         unless pii
+          result = result.gsub(STARTED_QUERY_RE) { "#{Regexp.last_match(1)}#{mask_query_values(Regexp.last_match(2))}" }
           result = result.gsub(STARTED_IP_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
           result = result.sub(ACTIVE_JOB_ARGS_RE, '')
           result = result.gsub(PARAMETERS_HASH_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
@@ -329,6 +336,14 @@ module Cronitor
         args.first(max_items).map { |arg| argument_type(arg) }
       rescue StandardError
         []
+      end
+
+      # "a=1&b=2&flag" as "a=[Filtered]&b=[Filtered]&flag": the names stay, the values do not.
+      def mask_query_values(str)
+        str.split('&', -1).map do |segment|
+          key, value = segment.split('=', 2)
+          value.nil? || value.empty? ? segment : "#{key}=#{FILTERED}"
+        end.join('&')
       end
 
       def parse_query(str)

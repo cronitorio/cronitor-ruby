@@ -262,7 +262,7 @@ Cronitor.ingest_key = '<ingest_key>'
 use Cronitor::Rack::CaptureExceptions
 ```
 
-Each request runs in an isolated `Cronitor.with_scope` with `scope.request` (URL without query string, HTTP method, filtered query string, headers, and `SERVER_NAME`/`SERVER_PORT`) and `scope.transaction` set to the request path. Unhandled exceptions — as well as exceptions stored in `env['rack.exception']` or `env['sinatra.error']` on 5xx responses — are captured with mechanism `rack` and re-raised.
+Each request runs in an isolated `Cronitor.with_scope` with `scope.request` (URL without query string, HTTP method, query string with filtered values, headers, and `SERVER_NAME`/`SERVER_PORT`) and `scope.transaction` set to the request path. Unhandled exceptions — as well as exceptions stored in `env['rack.exception']` or `env['sinatra.error']` on 5xx responses — are captured with mechanism `rack` and re-raised.
 
 By default `Cronitor.send_default_pii` is `false`:
 - Cookies, client IPs, `X-Forwarded-For` / `X-Real-IP` headers, and `user.ip_address` are omitted.
@@ -273,12 +273,12 @@ By default `Cronitor.send_default_pii` is `false`:
 - `Cookie`, `Authorization`, and `Set-Cookie` header names are kept with values replaced by `"[Filtered]"`.
 - Credential-looking keys in query strings, request bodies, and headers (`password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `session`, `csrf`, `card`, `cvv`, etc.) are always replaced with `"[Filtered]"`. Short words such as `auth`, `pin`, `card`, `pass`, `otp`, and `salt` must be a complete part of the key: `pin`, `user_pin`, and `pinCode` are replaced, `pinned` and `author` are not.
 - The same key names are checked in the data that your code gives to the SDK: a tag, a key at any depth of `extra` or of a context, and a key at any depth of the `data` of a breadcrumb. `Cronitor.capture_message('x', extra: { password: 'p' })` sends `"password": "[Filtered]"`. The user that you set is sent as you give it.
-- In a query string the parameters named `code`, `otp`, `pin` and `ssn` are also replaced, for example the `code` of an OAuth callback. This covers `request.query_string`, URLs in request headers, the Rails `Started ...` log breadcrumb and the path of the `process_action.action_controller` breadcrumb. A key named `code` in other data, for example in `extra`, is not replaced.
+- Query values are not sent. Every query parameter keeps its name and its value is replaced: `?page=2&q=jane` is sent as `page=[Filtered]&q=[Filtered]`. A parameter without a value (`?debug`) is sent as it is. This covers `request.query_string`, URLs in request headers such as `Referer`, the Rails `Started ...` log breadcrumb and the path of the `process_action.action_controller` breadcrumb. An `:http` breadcrumb of an outbound request has no query string with both settings.
+- With `send_default_pii = true` the query values are sent, but in a query string the parameters named `code`, `otp`, `pin` and `ssn` are also replaced, for example the `code` of an OAuth callback. This covers `request.query_string`, URLs in request headers, the Rails `Started ...` log breadcrumb and the path of the `process_action.action_controller` breadcrumb. A key named `code` in other data, for example in `extra`, is not replaced.
 
-Set `Cronitor.send_default_pii = true` to include cookies, to populate `user.ip_address` from `X-Forwarded-For` / `REMOTE_ADDR` when not already set on the scope, and to send request bodies (parsed form-urlencoded or JSON bodies under 10 KB, always rewound) and job arguments. Values of credential-looking keys are replaced with `"[Filtered]"` in both.
+Set `Cronitor.send_default_pii = true` to include cookies, to send the values of query parameters, to populate `user.ip_address` from `X-Forwarded-For` / `REMOTE_ADDR` when not already set on the scope, and to send request bodies (parsed form-urlencoded or JSON bodies under 10 KB, always rewound) and job arguments. Values of credential-looking keys are replaced with `"[Filtered]"` in both.
 
 Data that is sent with both settings, because the SDK cannot know if it is personal:
-- The query string of the request. Only the values of credential-looking keys are replaced.
 - The SQL text of `sql.active_record` breadcrumbs in Rails. Bound values are not sent. A value that your code writes into the SQL string itself, for example `where("email = '#{email}'")`, is part of the text and is sent.
 - Local variables of the frame that raised (see [Local variables](#local-variables)). A job argument or a request parameter that the method holds in a local variable, for example the `email` parameter of `perform(email)`, is sent as the value of that local variable. Set `Cronitor.include_local_variables = false` to send no local variables.
 - The other lines of your log that become breadcrumbs. Set `Cronitor.breadcrumbs_logger = [:http]` to record no log lines.
