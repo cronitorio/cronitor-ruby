@@ -362,6 +362,18 @@ module Cronitor
         text
       end
 
+      # Removes secrets from the message of a ping that the SDK builds from an exception. With a limit
+      # it keeps the end of the text. It reads some text in front of the limit, so it also removes a
+      # secret that starts before the cut.
+      def scrub_ping_message(text, max_length = nil)
+        text = text.to_s
+        return scrub_text(text) if max_length.nil?
+
+        window = max_length + Breadcrumbs::SCRUB_MARGIN_BYTES
+        scrubbed = scrub_text(text.length > window ? text[-window..-1] : text)
+        scrubbed.length > max_length ? scrubbed[-max_length..-1] : scrubbed
+      end
+
       # Replaces the string and numeric literals of an SQL text with "?". Names, keywords and
       # placeholders stay. A string in double quotes stays only when it reads like a name. When a
       # string in single quotes has a backslash before a quote, MySQL and PostgreSQL end it in

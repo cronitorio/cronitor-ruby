@@ -204,7 +204,9 @@ module Cronitor
             begin
               yield
             rescue StandardError => e
-              invoke_ping(job_payload: job_payload, state: 'fail', message: e.to_s, series: series) if send_pings
+              if send_pings
+                invoke_ping(job_payload: job_payload, state: 'fail', message: Filtering.scrub_ping_message(e), series: series)
+              end
               capture_error(job_payload, e)
               raise
             end

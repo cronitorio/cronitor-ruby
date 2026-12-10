@@ -26,7 +26,7 @@ gem install cronitor
 
 ## Monitoring Background Jobs
 
-The `Cronitor#job` helper will send telemetry events before calling your block and after it exits. If your block raises an exception a `fail` event will be sent (and the exception re-raised).
+The `Cronitor#job` helper will send telemetry events before calling your block and after it exits. If your block raises an exception a `fail` event will be sent (and the exception re-raised). The `fail` event has the message of the exception, at most its last 1600 characters. URL credentials, values of credential-looking keys (`password=...`, `Authorization: Bearer ...`) and card numbers in it are replaced with `[Filtered]`; the Sidekiq and ActiveJob integrations do the same. A message that your code gives to `monitor.ping(message: ...)` is sent as it is.
 
 ```ruby
 require 'cronitor'

@@ -222,8 +222,7 @@ module Cronitor
       safe_ping(monitor, state: 'complete', series: series)
       result
     rescue StandardError => e
-      message = e.message.to_s
-      safe_ping(monitor, state: 'fail', message: message[[0, message.length - 1600].max..-1], series: series)
+      safe_ping(monitor, state: 'fail', message: Filtering.scrub_ping_message(e.message, 1600), series: series)
       capture_job_exception(e, key, series, monitor.env, capture_exceptions, mechanism: mechanism)
       raise e
     ensure

@@ -266,6 +266,21 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(ctx['args'][1]['note'].length).to eq(Cronitor::Filtering::DEFAULT_MAX_STRING_LENGTH)
     end
 
+    it 'removes secrets from the message of the fail ping' do
+      Cronitor.api_key = 'api_key_123'
+      ping_calls = []
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
+      text = 'connect to redis://worker:redispass77@cache.internal:6379 failed, api_key=sk_live_abc123 for jane@mail.example.test'
+
+      expect do
+        middleware.call(nil, job_payload.merge('cronitor_key' => 'billing-sync'), 'critical') { raise text }
+      end.to raise_error(RuntimeError, text)
+
+      expect(ping_calls.map { |params| params[:state] }).to eq(%w[run fail])
+      expect(ping_calls.last[:message])
+        .to eq('connect to redis://[Filtered]@cache.internal:6379 failed, api_key=[Filtered] for jane@mail.example.test')
+    end
+
     it 'captures errors for cronitor_disabled jobs and uses wrapped ActiveJob class name' do
       Cronitor.api_key = 'api_key_123'
       ping_calls = []
@@ -626,6 +641,29 @@ RSpec.describe 'Cronitor framework integrations' do
       2.times { Cronitor::ActiveJob.install!(job_class) }
 
       expect(calls).to eq([[%i[perform around cronitor_refresh_active_job_context], { prepend: true }]])
+    end
+
+    it 'removes secrets from the message of the fail ping' do
+      Cronitor.api_key = 'api_key_123'
+      ping_calls = []
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
+      Cronitor::ActiveJob.install!(base_job_class)
+      job = Class.new(base_job_class) do
+        def self.name
+          'ExportJob'
+        end
+
+        include Cronitor::ActiveJob
+
+        def perform
+          raise 'upload to https://bucket:s3pass88@files.internal/x failed, token=tok_abc123'
+        end
+      end
+
+      expect { job.new.perform_now }.to raise_error(RuntimeError, /s3pass88/)
+
+      expect(ping_calls.map { |params| params[:state] }).to eq(%w[run fail])
+      expect(ping_calls.last[:message]).to eq('upload to https://[Filtered]@files.internal/x failed, token=[Filtered]')
     end
 
     it 'matches cronitor_activejob concern behavior for pings, custom key, disabled flag, and monitor/series tags' do
@@ -1453,6 +1491,45 @@ RSpec.describe 'Cronitor framework integrations' do
 
       expect(hostile.map(&:bytesize).min).to be >= 100_000
       expect(elapsed).to be < 5.0
+    end
+  end
+
+  describe 'secrets in the message of a fail ping of Cronitor.job' do
+    let(:ping_calls) { [] }
+
+    before do
+      Cronitor.api_key = 'api_key_123'
+      calls = ping_calls
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| calls << params }
+    end
+
+    def fail_message(text)
+      expect { Cronitor.job('nightly-export') { raise text } }.to raise_error(RuntimeError, text)
+      expect(ping_calls.map { |params| params[:state] }).to eq(%w[run fail])
+      ping_calls.last[:message]
+    end
+
+    it 'removes secrets and keeps the other text' do
+      text = 'PG::ConnectionBad: postgres://app:dbpass55@db.internal/prod password=hunter2 ' \
+             'Authorization: Bearer abcdef0123456789 for jane@mail.example.test from 203.0.113.9'
+
+      message = fail_message(text)
+
+      expect(message).not_to match(/dbpass55|hunter2|abcdef0123456789/)
+      expect(message).to start_with('PG::ConnectionBad: postgres://[Filtered]@db.internal/prod password=[Filtered]')
+      expect(message).to end_with('for jane@mail.example.test from 203.0.113.9')
+    end
+
+    it 'keeps the limit of 1600 characters and removes a secret that the cut goes through' do
+      secret = 'Zx9' * 40
+      text = "#{'a' * 3_000} password=#{secret}#{' tail' * 310}"
+
+      message = fail_message(text)
+
+      expect(text[-1600..-1]).to include('Zx9')
+      expect(message.length).to be <= 1600
+      expect(message).not_to include('Zx9')
+      expect(message).to end_with(' tail tail')
     end
   end
 
