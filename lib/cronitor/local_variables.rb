@@ -346,7 +346,7 @@ module Cronitor
           core = readable_core_value(value)
           return core if core
         end
-        detach_object(value, depth, budget)
+        detach_object(value)
       rescue SignalException, SystemExit
         raise
       rescue Exception # rubocop:disable Lint/RescueException
@@ -363,8 +363,6 @@ module Cronitor
       RANGE_BEGIN = Range.instance_method(:begin)
       RANGE_END = Range.instance_method(:end)
       RANGE_EXCLUDE_END = Range.instance_method(:exclude_end?)
-      KERNEL_IVARS = Kernel.instance_method(:instance_variables)
-      KERNEL_IVAR_GET = Kernel.instance_method(:instance_variable_get)
 
       def builtin_method?(value, name, owner)
         value.class.instance_method(name).owner == owner
@@ -425,18 +423,11 @@ module Cronitor
         DetachedValue.new(placeholder_for(value))
       end
 
-      def detach_object(value, depth, budget)
-        placeholder = DetachedValue.new(placeholder_for(value))
-        return placeholder if depth >= MAX_DETACH_DEPTH
-
-        ivars = KERNEL_IVARS.bind(value).call
-        return placeholder if ivars.empty?
-
-        parts = ivars.first(MAX_DETACH_ITEMS).map do |ivar|
-          "#{ivar}=#{format_detached(detach_value(KERNEL_IVAR_GET.bind(value).call(ivar), depth + 1, budget))}"
-        end
-        parts << "\u2026(+#{ivars.size - MAX_DETACH_ITEMS} more)" if ivars.size > MAX_DETACH_ITEMS
-        DetachedValue.new("#{placeholder_for(value)[0..-2]} #{parts.join(', ')}>")
+      # Any object that is not a core value or container. Only the class name is kept. The instance
+      # variables are not read: a model object holds its database row there, and reading them would
+      # send the row and go around the filters of the object's own inspect.
+      def detach_object(value)
+        DetachedValue.new(placeholder_for(value))
       end
 
       def set_each
