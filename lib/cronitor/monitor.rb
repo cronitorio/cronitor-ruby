@@ -186,7 +186,7 @@ module Cronitor
       rescue StandardError => e
         # rescue instances of StandardError i.e. Timeout::Error, SocketError, etc
         Cronitor.log_internal(:error, "Cronitor Telemetry Error: #{e}")
-        return false if retry_count >= Monitor::PING_RETRY_THRESHOLD
+        return false if retry_count >= Monitor::PING_RETRY_THRESHOLD || Hosts.exhausted?(base_url, e)
 
         # apply a backoff before sending the next ping
         sleep(retry_count * 1.5 * rand)
@@ -264,6 +264,11 @@ module Cronitor
 
     def ping_api_url(base_url = Ingest.base_url)
       "#{base_url}/p/#{ping_key}/#{key}"
+    end
+
+    # @deprecated The SDK does not call this. The hosts that pings go to are in Cronitor::Hosts.
+    def fallback_ping_api_url
+      "https://cronitor.io/p/#{api_key}/#{key}"
     end
 
     def monitor_api_url

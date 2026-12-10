@@ -256,12 +256,11 @@ RSpec.describe 'Cronitor Error Tracking' do
         Cronitor.ingest_url = ingest_url
         first = stub_ping('https://eu.ingest.monitor.io').to_raise(Errno::ECONNREFUSED)
         second = stub_ping('https://eu.cronitor.link').to_raise(Errno::ECONNREFUSED)
-        allow(monitor).to receive(:sleep)
 
         expect(ping).to be(false)
 
-        expect(first).to have_been_requested.times(4)
-        expect(second).to have_been_requested.times(4)
+        expect(first).to have_been_requested.once
+        expect(second).to have_been_requested.once
         expect(WebMock).not_to have_requested(:any, %r{//(ingest\.monitor\.io|cronitor\.link|cronitor\.io)/})
       end
     end

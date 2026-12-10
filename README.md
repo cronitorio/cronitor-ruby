@@ -612,7 +612,6 @@ Pings and error events go to `https://ingest.monitor.io`. When a host gives no H
 
 - **The default ingest host is `https://ingest.monitor.io`.** It serves the same routes as `https://cronitor.link`, and a request that it does not answer goes to `https://cronitor.link` (see [Keys and hosts](#keys-and-hosts)). `Cronitor.ingest_url = 'https://cronitor.link'` and `'https://eu.cronitor.link'` keep working and use the same host order as the new names. If you allow outbound requests by host name, add `ingest.monitor.io` or `eu.ingest.monitor.io`.
 - **An ingest key alone sends job pings.** With `Cronitor.ingest_key` set and no `Cronitor.api_key`, `Cronitor.job`, `Cronitor::Monitor#ping`, jobs that include `Cronitor::ActiveJob` and the Sidekiq middleware send pings; before, they sent none. In Sidekiq, every worker class then becomes a monitor. To opt out, see [Sidekiq](#sidekiq).
-- **`Cronitor::Monitor#fallback_ping_api_url` is removed.** `https://cronitor.io` is the last ping host of the US order.
 
 ## Upgrading to 6.1
 
