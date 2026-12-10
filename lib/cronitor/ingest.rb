@@ -16,6 +16,11 @@ module Cronitor
     MAX_EVENT_BYTES = 200_000
     TRIMMED_FRAMES = 20
     EVENT_CONTENT_TYPE = 'application/json'
+    # The SDK uses the status and the headers of an answer to an envelope or a ping, not the body.
+    MAX_RESPONSE_BYTES = 16 * 1024
+
+    class ResponseTooLarge < StandardError; end
+    StatusResponse = Struct.new(:code, :headers)
 
     @start_lock = Mutex.new
     @atexit_registered = false
@@ -136,6 +141,21 @@ module Cronitor
         serialize_envelope(headers, [[item, payload]])
       end
 
+      # Sends a request and reads at most MAX_RESPONSE_BYTES of the answer body (counted after gzip is
+      # inflated). A longer body is not read: the connection is closed, and the caller gets the status
+      # and the headers.
+      def bounded_request(method, url, options)
+        read = 0
+        http_response = nil
+        HTTParty.public_send(method, url, options.merge(stream_body: true)) do |fragment|
+          http_response = fragment.http_response if fragment.respond_to?(:http_response)
+          read += fragment.bytesize
+          raise ResponseTooLarge if read > MAX_RESPONSE_BYTES
+        end
+      rescue ResponseTooLarge
+        status_response(http_response)
+      end
+
       def get_transport
         @transport ||= Transport.new
       end
@@ -169,6 +189,14 @@ module Cronitor
       end
 
       private
+
+      def status_response(http_response)
+        return nil if http_response.nil?
+
+        headers = {}
+        http_response.each_header { |name, value| headers[name] = value }
+        StatusResponse.new(http_response.code.to_i, headers)
+      end
 
       def json_safe(value, depth = 0, seen = {}.compare_by_identity)
         case value
@@ -570,7 +598,8 @@ module Cronitor
       end
 
       def http_send(url, data, headers, timeout)
-        HTTParty.post(
+        Ingest.bounded_request(
+          :post,
           url,
           body: data,
           headers: headers,

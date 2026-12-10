@@ -159,7 +159,8 @@ module Cronitor
       begin
         ping_url = ping_api_url
         ping_url = fallback_ping_api_url if retry_count > Monitor::PING_RETRY_THRESHOLD
-        response = HTTParty.get(
+        response = Ingest.bounded_request(
+          :get,
           ping_url,
           query: clean_params(params),
           timeout: Cronitor.ingest_timeout,
