@@ -942,6 +942,59 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'Logger breadcrumbs for long messages' do
+    let(:app_logger) { Logger.new(StringIO.new) }
+    let(:limit) { Cronitor::Scope::MAX_BREADCRUMB_MESSAGE_BYTES }
+
+    def last_crumb_message
+      Cronitor.capture_message('probe')
+      captured_events.last['breadcrumbs']['values'].last['message']
+    end
+
+    it 'cuts the message near the breadcrumb limit before it scrubs' do
+      scrubbed_bytes = nil
+      allow(Cronitor::Filtering).to receive(:scrub_log_message).and_wrap_original do |original, text|
+        scrubbed_bytes = text.bytesize
+        original.call(text)
+      end
+
+      app_logger.info("API response: #{'row=1 name=ada ' * 100_000}")
+
+      expect(scrubbed_bytes).to be_between(limit, limit + 2048)
+      expect(last_crumb_message.bytesize).to eq(limit)
+    end
+
+    it 'still scrubs a secret that crosses the breadcrumb limit' do
+      head = 'x' * (limit - 20)
+      app_logger.info("#{head} https://deploy:s3cr3tpass@db.internal/app #{'y' * 50_000}")
+
+      message = last_crumb_message
+      expect(message).not_to include('deploy')
+      expect(message).not_to include('s3cr3')
+      expect(message.bytesize).to eq(limit)
+    end
+
+    it 'scrubs a message with multi-byte text and keeps the encoding valid' do
+      app_logger.info("caf\u00e9 r\u00e9sum\u00e9 password=hunter2 \u65e5\u672c token: abc123 done")
+
+      message = last_crumb_message
+      expect(message).to eq("caf\u00e9 r\u00e9sum\u00e9 password=[Filtered] \u65e5\u672c token: [Filtered] done")
+      expect(message.encoding).to eq(Encoding::UTF_8)
+      expect(message).to be_valid_encoding
+    end
+
+    it 'scans key/value pairs in time linear in the message size' do
+      pairs = Array.new(60_000) { |i| %("id":#{i},"name":"customer #{i}") }.join(',')
+      text = "API response: {#{pairs}}"
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      scrubbed = Cronitor::Filtering.scrub_log_message(text)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(scrubbed).to eq(text)
+      expect(elapsed).to be < 5.0
+    end
+  end
+
   describe 'Filtering scrubbing and context serialization' do
     it 'scrubs log lines idempotently without over-filtering prose, filters Bearer tokens, and keeps context objects readable' do
       require 'bigdecimal'

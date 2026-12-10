@@ -25,6 +25,7 @@ module Cronitor
     DEFAULT_INSPECT_IVARS_RE = /\A#<#{INSPECT_CLASS_NAME}:0x[0-9a-f]+\s@/i.freeze
     EMBEDDED_DEFAULT_INSPECT_RE = /#<(#{INSPECT_CLASS_NAME}):0x[0-9a-f]+\s@[^<>]*(?:<(?!#)[^<>]*>[^<>]*)*>/.freeze
     VALUE_DELIM_RE = /[\s,})\]>&;#]/.freeze
+    BYTE_SCAN_ENCODINGS = [Encoding::UTF_8, Encoding::US_ASCII, Encoding::BINARY].freeze
 
     class << self
       def sensitive_key?(key, free_text: false)
@@ -492,8 +493,16 @@ module Cronitor
         next_pos >= str.length || VALUE_DELIM_RE.match?(str[next_pos])
       end
 
-      def scrub_kv_pairs(str, param_filter)
-        out = +''
+      # Scans the bytes of the text. Every character that the scanner looks for is ASCII, so the result
+      # is the same as a scan by character, but an index into a String of bytes costs the same at every
+      # position. A scan by character of a UTF-8 String counts from the start for each index, so the
+      # time grew with the square of the length.
+      def scrub_kv_pairs(text, param_filter)
+        encoding = text.encoding
+        bytewise = BYTE_SCAN_ENCODINGS.include?(encoding)
+        str = bytewise ? text.b : text
+        out = String.new(encoding: str.encoding)
+        verdicts = {}
         idx = 0
         len = str.length
 
@@ -505,11 +514,15 @@ module Cronitor
           end
 
           key = match[2] || match[5] || match[8]
+          key = key.force_encoding(encoding) if bytewise
           out << str[idx...match.begin(0)]
           out << match[0]
 
           val_start = match.end(0)
-          if sensitive_key?(key, free_text: true) || rails_filtered_key?(key, param_filter)
+          sensitive = verdicts.fetch(key) do
+            verdicts[key] = sensitive_key?(key, free_text: true) || rails_filtered_key?(key, param_filter)
+          end
+          if sensitive
             if already_filtered?(str, val_start)
               out << FILTERED
               idx = val_start + FILTERED.length
@@ -527,9 +540,9 @@ module Cronitor
           end
         end
 
-        out
+        bytewise ? out.force_encoding(encoding) : out
       rescue StandardError
-        str
+        text
       end
 
       def scan_value_end(str, pos)
