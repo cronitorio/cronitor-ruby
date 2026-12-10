@@ -39,6 +39,9 @@ module Cronitor
     TEMPLATE_METHOD_RE =
       /\A(?:(?:rescue|ensure|block(?: \(\d+ levels\))?) in )*(?:[A-Z]\w*(?:::[A-Z]\w*)*#)?_[a-z0-9_]+_{2,3}\d+_\d+\z/i.freeze
     APP_DIRS_PATTERN = '(bin|exe|app|config|lib|test|spec)'
+    VENDOR_DIR_PREFIX = "vendor#{File::SEPARATOR}"
+    # Standard library, site_ruby, vendor_ruby and the default gem directory are all under this path.
+    RUBY_LIBRARY_PREFIX = "#{RbConfig::CONFIG['rubylibprefix']}#{File::SEPARATOR}"
 
     THREAD_JOB_KEY = :cronitor_current_job
 
@@ -683,8 +686,18 @@ module Cronitor
         [[], nil, []]
       end
 
+      # A frame is in-app when its file is under project_root and is not vendored code, a gem or a
+      # file of the Ruby installation. A relative path that names no file under project_root is
+      # in-app only when it starts with one of the usual application directories.
       def in_app?(raw_path, abs_path)
         return false if gem_or_bundler_path?(raw_path) || gem_or_bundler_path?(abs_path)
+        return false if abs_path.start_with?(RUBY_LIBRARY_PREFIX)
+
+        root = Cronitor.project_root
+        if root && !root.empty?
+          prefix = ensure_trailing_separator(root)
+          return !abs_path[prefix.length..-1].start_with?(VENDOR_DIR_PREFIX) if abs_path.start_with?(prefix)
+        end
 
         pattern = in_app_pattern
         pattern.match?(raw_path) || pattern.match?(abs_path)
