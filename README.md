@@ -145,6 +145,8 @@ Cronitor.clear_breadcrumbs
 
 Events merge global scope, then the active isolated scope, then per-call keyword arguments (per-call wins). `Cronitor.scope` returns the current scope object.
 
+Cost on Ruby 3.1 and older: these versions have no fiber storage. While a `with_scope` block is open in any thread, the SDK runs a process-wide `TracePoint` for fiber switches, so that two fibers of one thread do not share a scope. Every fiber switch in the process is slower during that time, also in other threads. Measured on Ruby 3.1.6: 200,000 calls of `Enumerator#next` take 56 ms with no open scope and 358 ms inside `with_scope`. Ruby 3.2 and later do not have this cost.
+
 Automatic breadcrumbs are enabled by default (`Cronitor.breadcrumbs_logger = [:logger, :http]`) whenever `Cronitor.ingest_key` is set, keeping up to `Cronitor.max_breadcrumbs` (100) entries per scope:
 - `:logger` records stdlib `Logger` entries at or above the logger's level (skipping `Cronitor.logger`).
 - `:http` records `Net::HTTP` requests with method, URL (without query strings or userinfo), and status code (skipping requests to Cronitor's own hosts).
