@@ -234,11 +234,17 @@ module Cronitor
         raw_url
       end
 
-      def scrub_log_message(text)
+      # Removes secrets from a log line: URL credentials, values of sensitive keys and card numbers.
+      # When send_default_pii is false it also removes the client IP of a Rails "Started" line and the
+      # arguments of an ActiveJob line.
+      def scrub_log_message(text, pii: Cronitor.send_default_pii)
         return text unless text.is_a?(String) && !text.empty?
 
-        result = text.gsub(STARTED_IP_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
-        result = result.sub(ACTIVE_JOB_ARGS_RE, '')
+        result = text
+        unless pii
+          result = result.gsub(STARTED_IP_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
+          result = result.sub(ACTIVE_JOB_ARGS_RE, '')
+        end
         result = result.gsub(URI_USERINFO_STRIP_RE) { "#{Regexp.last_match(1)}#{FILTERED}@" }
         result = result.gsub(LocalVariables::QUERY_PARAM_RE) do |match|
           key = Regexp.last_match(2)

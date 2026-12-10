@@ -995,6 +995,38 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'Logger breadcrumbs with send_default_pii' do
+    let(:app_logger) { Logger.new(StringIO.new) }
+
+    def crumb_messages
+      Cronitor.capture_message('probe')
+      captured_events.last['breadcrumbs']['values'].map { |crumb| crumb['message'] }
+    end
+
+    def log_request_lines
+      app_logger.info('Started GET "/login?token=tokenvalue987&page=2" for 203.0.113.9 at 2026-01-01 10:00:00 +0000')
+      app_logger.info('  Parameters: {"password"=>"hunter2", "card"=>"4111 1111 1111 1111", "page"=>"2"}')
+      app_logger.info('connect postgres://deploy:dbpass55@db.internal/app')
+    end
+
+    it 'removes secrets and keeps the client IP when send_default_pii is true' do
+      Cronitor.send_default_pii = true
+      log_request_lines
+
+      text = crumb_messages.join("\n")
+      expect(text).not_to match(/tokenvalue987|hunter2|4111 1111|dbpass55/)
+      expect(text).to include('for 203.0.113.9 at', '"page"=>"2"', 'token=[Filtered]', '"password"=>[Filtered]')
+    end
+
+    it 'removes secrets and the client IP when send_default_pii is false' do
+      log_request_lines
+
+      text = crumb_messages.join("\n")
+      expect(text).not_to match(/tokenvalue987|hunter2|4111 1111|dbpass55|203\.0\.113\.9/)
+      expect(text).to include('for [Filtered] at', 'token=[Filtered]')
+    end
+  end
+
   describe 'Filtering scrubbing and context serialization' do
     it 'scrubs log lines idempotently without over-filtering prose, filters Bearer tokens, and keeps context objects readable' do
       require 'bigdecimal'

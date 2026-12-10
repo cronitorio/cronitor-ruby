@@ -65,7 +65,7 @@ module Cronitor
         return if text.empty?
 
         text = bounded_breadcrumb_text(text)
-        text = Cronitor::Filtering.scrub_log_message(text) unless Cronitor.send_default_pii
+        text = Cronitor::Filtering.scrub_log_message(text)
 
         category = progname.nil? || progname.to_s.empty? ? 'logger' : progname.to_s
         Cronitor::Scope.current.add_breadcrumb(

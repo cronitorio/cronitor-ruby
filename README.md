@@ -271,6 +271,8 @@ By default `Cronitor.send_default_pii` is `false`:
 
 Set `Cronitor.send_default_pii = true` to include cookies and populate `user.ip_address` from `X-Forwarded-For` / `REMOTE_ADDR` when not already set on the scope.
 
+Log lines that become breadcrumbs are scrubbed with both settings: URL credentials, values of credential-looking keys, and card numbers are replaced with `"[Filtered]"`. With `send_default_pii = false` the SDK also removes the client IP of a Rails `Started ...` line and the arguments of an ActiveJob log line.
+
 ### Sinatra
 
 Sinatra integrates through the Rack middleware:
