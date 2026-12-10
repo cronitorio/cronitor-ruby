@@ -267,21 +267,18 @@ module Cronitor
         raw_path.to_s.split('?', 2).first
       end
 
+      # A URL without userinfo and without fragment, with the query filtered like a request query.
       def filter_url(raw_url, use_rails_filter: true)
         return raw_url unless raw_url.is_a?(String) && !raw_url.empty?
 
         str = raw_url.gsub(URI_USERINFO_STRIP_RE, '\1')
-        before_frag, frag = str.split('#', 2)
-        base, query = before_frag.split('?', 2)
-        rebuilt = if query && !query.empty?
-                    filtered = filter_query_string(query, use_rails_filter: use_rails_filter)
-                    filtered ? "#{base}?#{filtered}" : base
-                  else
-                    base
-                  end
-        frag ? "#{rebuilt}##{frag}" : rebuilt
+        base, query = str.split('#', 2).first.to_s.split('?', 2)
+        return base.to_s if query.nil? || query.empty?
+
+        filtered = filter_query_string(query, use_rails_filter: use_rails_filter)
+        filtered ? "#{base}?#{filtered}" : base
       rescue StandardError
-        raw_url
+        FILTERED
       end
 
       # Removes secrets from a log line: URL credentials, values of sensitive keys and card numbers.

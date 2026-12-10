@@ -203,11 +203,15 @@ module Cronitor
         Filtering.sensitive_value?(str) ? Filtering::FILTERED : str
       end
 
+      # A header value is filtered as a URL when it holds an absolute URL, or when it is a path with a
+      # query (X-Original-Url, X-Rewrite-Url and X-Forwarded-Uri carry one). The check reads the
+      # value, not a list of header names.
       def url_like_header?(header_name, value)
         return false if value.empty?
-        return true if Filtering::URL_SCHEME_RE.match?(value)
+        return true if value.include?('://')
+        return true if value.start_with?('/') && value.include?('?')
 
-        URL_HEADERS.include?(header_name) && (value.include?('?') || value.include?('://'))
+        URL_HEADERS.include?(header_name) && value.include?('?')
       end
 
       def sensitive_cookie_name?(name)

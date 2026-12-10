@@ -1416,6 +1416,58 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'URLs in request headers' do
+    def sent_headers(headers)
+      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise 'header probe' })
+      env = Rack::MockRequest.env_for('https://shop.example.com/orders', headers)
+      expect { app.call(env) }.to raise_error(RuntimeError, 'header probe')
+      captured_events.last['request']['headers']
+    end
+
+    before { Cronitor.send_default_pii = true }
+
+    it 'filters an absolute URL in any header: userinfo, sensitive query values and the fragment' do
+      headers = sent_headers(
+        'HTTP_X_ORIGINAL_URL' => 'https://deploy:urlpass1@shop.example.com/cb?token=urltoken2&page=2#access_token=fragtoken3',
+        'HTTP_REFERER' => 'https://deploy:urlpass4@ref.example.com/p?api_key=urltoken5&q=shoes#frag6',
+        'HTTP_ORIGIN' => 'https://shop.example.com',
+        'HTTP_X_CALLBACK' => 'next=https://deploy:urlpass7@cb.example.com/done?token=urltoken8'
+      )
+
+      expect(JSON.generate(headers)).not_to match(/urlpass\d|urltoken\d|fragtoken\d|frag6|deploy/)
+      expect(headers['X-Original-Url']).to eq('https://shop.example.com/cb?token=[Filtered]&page=2')
+      expect(headers['Referer']).to eq('https://ref.example.com/p?api_key=[Filtered]&q=shoes')
+      expect(headers['Origin']).to eq('https://shop.example.com')
+      expect(headers['X-Callback']).to start_with('next=https://cb.example.com/done?token=[Filtered]')
+    end
+
+    it 'filters a path with a query in a header such as X-Rewrite-Url' do
+      headers = sent_headers(
+        'HTTP_X_REWRITE_URL' => '/cb?token=urltoken1&page=2',
+        'HTTP_X_FORWARDED_URI' => '/oauth/callback?code=urltoken2&state=xyz#frag3',
+        'HTTP_X_ORIGINAL_URL' => '/reset?password=urltoken4'
+      )
+
+      expect(JSON.generate(headers)).not_to match(/urltoken\d|frag3/)
+      expect(headers['X-Rewrite-Url']).to eq('/cb?token=[Filtered]&page=2')
+      expect(headers['X-Forwarded-Uri']).to eq('/oauth/callback?code=[Filtered]&state=xyz')
+      expect(headers['X-Original-Url']).to eq('/reset?password=[Filtered]')
+    end
+
+    it 'keeps header values that are not URLs' do
+      values = {
+        'HTTP_ACCEPT' => 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        'HTTP_USER_AGENT' => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 #1',
+        'HTTP_X_QUESTION' => 'is this ok? yes#1',
+        'HTTP_X_PATH' => '/orders/42'
+      }
+
+      headers = sent_headers(values.dup)
+
+      expect(headers.values_at('Accept', 'User-Agent', 'X-Question', 'X-Path')).to eq(values.values)
+    end
+  end
+
   describe 'sensitive keys in structured data' do
     def filtered_keys(keys)
       keys.select { |key| Cronitor::Filtering.sensitive_key?(key) }
