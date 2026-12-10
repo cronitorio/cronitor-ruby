@@ -11,8 +11,10 @@ module Cronitor
 
     SENSITIVE_SEGMENT_RE =
       /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv2?|cvc2?|iban|ssn|pin|pwd|passw(?:or)?d|passphrase|passcode|passkey|otp|totp|salt|crypt|certificate)(?:\z|[^a-z0-9])/i.freeze
+    # A sensitive word must be a complete segment of the key: "pin" and "user_pin" match, "pinned" and
+    # "author" do not.
     STRUCTURED_KEY_RE =
-      /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv2?|cvc2?|iban|ssn|pin|pwd|pass|otp|totp|salt|crypt|certificate)/i.freeze
+      /(?:\A|[^a-z0-9])(?:auth|jwt|dsn|card|cvv2?|cvc2?|iban|ssn|pin|pwd|pass|otp|totp|salt|crypt|certificate)(?:\z|[^a-z0-9])/i.freeze
     AUTH_SCHEME_RE = /\G(?:Bearer|Basic|Token)[ \t]+/i.freeze
     URL_SCHEME_RE = %r{\A[a-z][a-z0-9+.\-]*://}i.freeze
     URI_USERINFO_STRIP_RE = %r{([a-z][a-z0-9+.\-]*://)([^\s/@"'<>]+)@}i.freeze

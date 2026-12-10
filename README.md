@@ -271,7 +271,7 @@ By default `Cronitor.send_default_pii` is `false`:
 - The request parameters in a Rails `Parameters: {...}` log line are replaced with `"[Filtered]"`.
 - The SDK sets no user data by itself. `Cronitor.set_user` sends what your code gives it.
 - `Cookie`, `Authorization`, and `Set-Cookie` header names are kept with values replaced by `"[Filtered]"`.
-- Credential-looking keys in query strings, request bodies, and headers (`password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `session`, `csrf`, `card`, `cvv`, etc.) are always replaced with `"[Filtered]"`.
+- Credential-looking keys in query strings, request bodies, and headers (`password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `session`, `csrf`, `card`, `cvv`, etc.) are always replaced with `"[Filtered]"`. Short words such as `auth`, `pin`, `card`, `pass`, `otp`, and `salt` must be a complete part of the key: `pin`, `user_pin`, and `pinCode` are replaced, `pinned` and `author` are not.
 
 Set `Cronitor.send_default_pii = true` to include cookies, to populate `user.ip_address` from `X-Forwarded-For` / `REMOTE_ADDR` when not already set on the scope, and to send request bodies (parsed form-urlencoded or JSON bodies under 10 KB, always rewound) and job arguments. Values of credential-looking keys are replaced with `"[Filtered]"` in both.
 

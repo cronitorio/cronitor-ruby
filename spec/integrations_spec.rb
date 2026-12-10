@@ -1148,6 +1148,29 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'sensitive keys in structured data' do
+    def filtered_keys(keys)
+      keys.select { |key| Cronitor::Filtering.sensitive_key?(key) }
+    end
+
+    it 'keeps ordinary keys that only start with a sensitive word' do
+      ordinary = %w[author authors author_id authorName passenger passenger_count passed pinned
+                    pinterest_url cards cardinality salted crypto_currency authentication_method otpauth_url]
+
+      expect(filtered_keys(ordinary)).to eq([])
+      expect(Cronitor::Filtering.filter_value({ 'post' => { 'author' => 'Ada', 'pinned' => true, 'cards' => [1, 2] } }))
+        .to eq('post' => { 'author' => 'Ada', 'pinned' => true, 'cards' => [1, 2] })
+    end
+
+    it 'still filters keys that have a sensitive word as a complete segment' do
+      sensitive = %w[auth user_auth authToken pin pinCode user-pin card card_cvv cardNumber cvv cvv2 cvc ssn user.ssn iban
+                     jwt dsn pwd pass user_pass otp totp salt password_salt crypt certificate password api_key
+                     authorization X-Auth-Token]
+
+      expect(filtered_keys(sensitive)).to eq(sensitive)
+    end
+  end
+
   describe 'Filtering scrubbing and context serialization' do
     it 'scrubs log lines idempotently without over-filtering prose, filters Bearer tokens, and keeps context objects readable' do
       require 'bigdecimal'
