@@ -137,6 +137,19 @@ module Cronitor
       def with_scope
         return nil unless block_given?
 
+        entry = push_scope
+        return yield(isolated || global) if entry.nil?
+
+        begin
+          yield entry[1]
+        ensure
+          pop_scope(entry)
+        end
+      end
+
+      # Opens an isolated child scope without a block. Returns what pop_scope needs, or nil when the
+      # child scope could not be made. Every push_scope needs one pop_scope, in an ensure.
+      def push_scope
         previous = isolated
         child = begin
           scope = (previous || global).dup
@@ -147,18 +160,21 @@ module Cronitor
           Cronitor.log_internal(:warn, "Cronitor could not create an isolated scope: #{e}")
           nil
         end
-
-        return yield(previous || global) if child.nil?
+        return nil if child.nil?
 
         tracking = !USE_FIBER_STORAGE && acquire_fiber_switch_tracking
         self.isolated = child
-        begin
-          yield child
-        ensure
-          child.close!
-          self.isolated = previous
-          release_fiber_switch_tracking if tracking
-        end
+        [previous, child, tracking]
+      end
+
+      def pop_scope(entry)
+        return nil if entry.nil?
+
+        previous, child, tracking = entry
+        child.close!
+        self.isolated = previous
+        release_fiber_switch_tracking if tracking
+        nil
       end
 
       def reset_global!
@@ -279,12 +295,16 @@ module Cronitor
         end
         @user.dup
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_tag(key, value)
       return nil if key.nil?
 
       with_lock { @tags[key.to_s] = value }
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_tags(hash)
@@ -297,6 +317,8 @@ module Cronitor
           @tags[key.to_s] = value
         end
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_context(name, context)
@@ -312,12 +334,16 @@ module Cronitor
           @unset_contexts.delete(key)
         end
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_extra(key, value)
       return nil if key.nil?
 
       with_lock { @extra[key.to_s] = value }
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_extras(hash)
@@ -330,6 +356,8 @@ module Cronitor
           @extra[key.to_s] = value
         end
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def transaction=(name)
@@ -337,6 +365,8 @@ module Cronitor
         @transaction = name.nil? ? nil : name.to_s
         @transaction_set = true
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def request=(req)
@@ -350,16 +380,18 @@ module Cronitor
       return nil if message.nil? && category.nil?
 
       crumb = { 'timestamp' => normalize_timestamp(timestamp) }
-      crumb['type'] = type.to_s unless type.nil?
-      crumb['category'] = category.to_s unless category.nil?
-      crumb['message'] = truncate_bytes(message.to_s, MAX_BREADCRUMB_MESSAGE_BYTES) unless message.nil?
+      crumb['type'] = breadcrumb_text(type) unless type.nil?
+      crumb['category'] = breadcrumb_text(category) unless category.nil?
+      crumb['message'] = truncate_bytes(breadcrumb_text(message), MAX_BREADCRUMB_MESSAGE_BYTES) unless message.nil?
       unless level.nil?
-        normalized_level = BREADCRUMB_LEVELS[level.to_s.downcase]
-        crumb['level'] = normalized_level || level.to_s
+        level_text = breadcrumb_text(level)
+        crumb['level'] = BREADCRUMB_LEVELS[level_text.downcase] || level_text
       end
       crumb['data'] = sanitize_breadcrumb_data(data) if data.is_a?(Hash)
 
       @breadcrumbs.push(crumb)
+    rescue StandardError, SystemStackError => e
+      scope_change_failed(e)
     end
 
     def clear_breadcrumbs
@@ -479,7 +511,14 @@ module Cronitor
       result
     end
 
+    # to_s of a very deep Array or Hash overflows the stack (see Ingest.safe_inspect).
+    def breadcrumb_text(value)
+      Ingest.too_deep?(value) ? '<unrepresentable>' : value.to_s
+    end
+
     def sanitize_breadcrumb_value(value, depth)
+      return '<unrepresentable>' if depth >= 10 && Ingest.too_deep?(value)
+
       case value
       when Integer, Float, TrueClass, FalseClass, NilClass
         value
@@ -504,7 +543,7 @@ module Cronitor
       else
         truncate_bytes(value.to_s, MAX_BREADCRUMB_DATA_VALUE_BYTES)
       end
-    rescue StandardError
+    rescue StandardError, SystemStackError
       '<unrepresentable>'
     end
 
@@ -521,6 +560,13 @@ module Cronitor
         len -= 1
       end
       ''
+    end
+
+    # The methods that change the scope never raise into the application, also when a name, key or
+    # message cannot be made a String.
+    def scope_change_failed(error)
+      Cronitor.log_internal(:warn, "Cronitor could not change the scope: #{error}")
+      nil
     end
 
     def normalize_timestamp(value)

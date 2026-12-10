@@ -23,6 +23,8 @@ module Cronitor
     MAX_FRAMES = 100
     MAX_LINE_LENGTH = 1000
     CONTEXT_LINES = 5
+    SOURCE_CACHE_FILES = 100
+    SOURCE_CACHE_MAX_FILE_BYTES = 512 * 1024
 
     EVENT_LEVELS = {
       'fatal' => 'fatal',
@@ -39,6 +41,9 @@ module Cronitor
     TEMPLATE_METHOD_RE =
       /\A(?:(?:rescue|ensure|block(?: \(\d+ levels\))?) in )*(?:[A-Z]\w*(?:::[A-Z]\w*)*#)?_[a-z0-9_]+_{2,3}\d+_\d+\z/i.freeze
     APP_DIRS_PATTERN = '(bin|exe|app|config|lib|test|spec)'
+    VENDOR_DIR_PREFIX = "vendor#{File::SEPARATOR}"
+    # Standard library, site_ruby, vendor_ruby and the default gem directory are all under this path.
+    RUBY_LIBRARY_PREFIX = "#{RbConfig::CONFIG['rubylibprefix']}#{File::SEPARATOR}"
 
     THREAD_JOB_KEY = :cronitor_current_job
 
@@ -50,8 +55,12 @@ module Cronitor
     @release_cache_root = nil
     @release_cache_value = nil
     @exception_state_mutex = Mutex.new
+    # Each entry maps an exception to itself. Ruby 2.5 and 2.6 cannot store true, nil or a number in a
+    # WeakMap, and any other value object would be collected while the exception is still alive.
     @captured_exceptions = ObjectSpace::WeakMap.new
     @opted_out_exceptions = ObjectSpace::WeakMap.new
+    @source_cache_mutex = Mutex.new
+    @source_cache = {}
 
     class << self
       def current_job
@@ -88,7 +97,7 @@ module Cronitor
       def mark_opted_out(exception)
         return nil if exception.nil?
 
-        with_mutex(@exception_state_mutex) { @opted_out_exceptions[exception] = true }
+        with_mutex(@exception_state_mutex) { @opted_out_exceptions[exception] = exception }
       rescue StandardError
         nil
       end
@@ -162,10 +171,10 @@ module Cronitor
 
         event = base_event(level, monitor, series, tags, extra, fingerprint, user, contexts, env)
         event['exception'] = { 'values' => exception_values(exc, mechanism, handled) }
-        event_id = submit_event(event)
+        event_id = submit_event(event, { exception: exc })
         mark_captured(exc) if event_id
         event_id
-      rescue StandardError => e
+      rescue StandardError, SystemStackError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture an exception: #{e}")
         nil
       end
@@ -174,8 +183,8 @@ module Cronitor
                            fingerprint: nil, user: nil, contexts: nil, env: nil)
         event = base_event(level, monitor, series, tags, extra, fingerprint, user, contexts, env)
         event['message'] = { 'formatted' => truncate(safe_str(message), MAX_MESSAGE_LENGTH) }
-        submit_event(event)
-      rescue StandardError => e
+        submit_event(event, {})
+      rescue StandardError, SystemStackError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture a message: #{e}")
         nil
       end
@@ -194,14 +203,48 @@ module Cronitor
         yield
       end
 
-      def submit_event(event)
+      def submit_event(event, hint)
+        event = apply_before_send(event, hint)
+        return nil if event.nil?
+
         Ingest.submit_event(event) ? event['event_id'] : nil
+      end
+
+      # Runs Cronitor.before_send on a finished event. Returns the event to send, or nil when the hook
+      # dropped it. A hook that fails also drops the event: an application removes data in this hook,
+      # so the event must not leave without it.
+      def apply_before_send(event, hint)
+        hook = Cronitor.before_send
+        return event if hook.nil?
+
+        event_id = event['event_id']
+        begin
+          result = hook.call(event, hint)
+        rescue StandardError, ScriptError, SystemStackError => e
+          Cronitor.log_internal(:warn, "Cronitor before_send failed, the event was dropped: #{e.class}: #{e.message}")
+          result = nil
+        end
+
+        if result.is_a?(Hash)
+          result['event_id'] = event_id unless result.key?('event_id')
+          return result
+        end
+
+        unless result.nil? || result == false
+          Cronitor.log_internal(
+            :warn,
+            "Cronitor before_send returned #{result.class} instead of the event Hash or nil, the event was dropped."
+          )
+        end
+        # The automatic hooks (Cronitor.job, at_exit) must not build the event of this exception again.
+        mark_captured(hint[:exception])
+        nil
       end
 
       def mark_captured(exception)
         return nil if exception.nil?
 
-        with_mutex(@exception_state_mutex) { @captured_exceptions[exception] = true }
+        with_mutex(@exception_state_mutex) { @captured_exceptions[exception] = exception }
       rescue StandardError
         nil
       end
@@ -648,10 +691,9 @@ module Cronitor
 
       def source_context(abs_path, lineno)
         return [[], nil, []] if lineno.nil? || lineno < 1 || abs_path.start_with?('<', '(')
-        return [[], nil, []] unless File.file?(abs_path) && File.readable?(abs_path)
 
-        lines = File.readlines(abs_path)
-        return [[], nil, []] if lines.empty? || lineno > lines.length
+        lines = source_lines(abs_path)
+        return [[], nil, []] if lines.nil? || lines.empty? || lineno > lines.length
 
         index = lineno - 1
         start_idx = [0, index - CONTEXT_LINES].max
@@ -667,8 +709,41 @@ module Cronitor
         [[], nil, []]
       end
 
+      # A frame is in-app when its file is under project_root and is not vendored code, a gem or a
+      # file of the Ruby installation. A relative path that names no file under project_root is
+      # in-app only when it starts with one of the usual application directories.
+      # The lines of a source file. A stack trace names the same few files again and again, so the
+      # lines are kept per file until the file changes. The cache holds at most SOURCE_CACHE_FILES
+      # files; a larger file is read each time.
+      def source_lines(abs_path)
+        stat = File.stat(abs_path)
+        return nil unless stat.file? && stat.readable?
+
+        version = [stat.mtime, stat.size]
+        cached = with_mutex(@source_cache_mutex) { @source_cache[abs_path] }
+        return cached[1] if cached && cached[0] == version
+
+        lines = File.readlines(abs_path)
+        if stat.size <= SOURCE_CACHE_MAX_FILE_BYTES
+          with_mutex(@source_cache_mutex) do
+            @source_cache.clear if @source_cache.size >= SOURCE_CACHE_FILES && !@source_cache.key?(abs_path)
+            @source_cache[abs_path] = [version, lines]
+          end
+        end
+        lines
+      rescue SystemCallError, IOError
+        nil
+      end
+
       def in_app?(raw_path, abs_path)
         return false if gem_or_bundler_path?(raw_path) || gem_or_bundler_path?(abs_path)
+        return false if abs_path.start_with?(RUBY_LIBRARY_PREFIX)
+
+        root = Cronitor.project_root
+        if root && !root.empty?
+          prefix = ensure_trailing_separator(root)
+          return !abs_path[prefix.length..-1].start_with?(VENDOR_DIR_PREFIX) if abs_path.start_with?(prefix)
+        end
 
         pattern = in_app_pattern
         pattern.match?(raw_path) || pattern.match?(abs_path)
@@ -748,14 +823,11 @@ module Cronitor
 
       def safe_str(value)
         return value if value.is_a?(String)
+        return "<unrepresentable #{value.class.name}>" if Ingest.too_deep?(value)
 
         value.to_s
-      rescue StandardError
-        begin
-          value.inspect
-        rescue StandardError
-          "<unrepresentable #{value.class.name}>"
-        end
+      rescue StandardError, SystemStackError
+        Ingest.safe_inspect(value)
       end
     end
   end

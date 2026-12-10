@@ -129,6 +129,11 @@ module Cronitor
       @env = env || Cronitor.environment
     end
 
+    # The API key is a credential, so inspect and pp show a placeholder for it. They do not show the data.
+    def inspect
+      "#<#{self.class.name} key=#{key.inspect} env=#{env.inspect} api_key=#{api_key.nil? ? 'nil' : '[Filtered]'}>"
+    end
+
     def data
       return @data if defined?(@data)
 
@@ -154,7 +159,8 @@ module Cronitor
       begin
         ping_url = ping_api_url
         ping_url = fallback_ping_api_url if retry_count > Monitor::PING_RETRY_THRESHOLD
-        response = HTTParty.get(
+        response = Ingest.bounded_request(
+          :get,
           ping_url,
           query: clean_params(params),
           timeout: Cronitor.ingest_timeout,

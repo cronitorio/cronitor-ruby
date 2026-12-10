@@ -78,7 +78,7 @@ Cronitor.ingest_key = '<ingest_key>'                  # or CRONITOR_INGEST_KEY
 Cronitor.environment = 'production'                   # optional, or CRONITOR_ENVIRONMENT
 Cronitor.release = '5.4.0'                            # optional, or CRONITOR_RELEASE
 # Cronitor.project_root = Dir.pwd                     # optional; marks in-app frames and relative paths
-# Cronitor.include_local_variables = true             # optional; set false to disable local variable capture
+# Cronitor.include_local_variables = true             # optional; off by default, sends the local variables of the raising frame
 # Cronitor.breadcrumbs_logger = [:logger, :http]      # optional; set [] to disable automatic breadcrumbs
 # Cronitor.max_breadcrumbs = 100                      # optional; max breadcrumbs kept per scope
 ```
@@ -119,7 +119,7 @@ monitor.capture_exception # inside a rescue block, defaults to the current excep
 monitor.capture_message('Import finished with warnings', level: 'warning')
 ```
 
-`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, OS and Ruby runtime contexts, hostname, release, and environment. `Cronitor.project_root` (default `Dir.pwd`) determines which stack frames are marked `in_app` and reported relative to your project root. `fingerprint` accepts a String or an Array of strings for custom grouping; it is cut to 32 parts of 1024 characters each. Release, environment, and hostname are cut to 255 characters.
+`capture_exception` and `capture_message` return the event id String, or `nil` if nothing was sent (for example when `Cronitor.ingest_key` is not configured). Events include the `cause` chain, backtrace frames with five lines of source context, OS and Ruby runtime contexts, hostname, release, and environment. `Cronitor.project_root` (default `Dir.pwd`) determines which stack frames are marked `in_app` and reported relative to your project root: a frame is `in_app` when its file is under `Cronitor.project_root`, except files under `vendor/`, files of gems and files of the Ruby installation. Cronitor groups errors by their `in_app` frames first, so set `Cronitor.project_root` when the process does not start in the project directory. `fingerprint` accepts a String or an Array of strings for custom grouping; it is cut to 32 parts of 1024 characters each. Release, environment, and hostname are cut to 255 characters.
 
 ### Scope and breadcrumbs
 
@@ -144,21 +144,56 @@ Cronitor.clear_breadcrumbs
 
 Events merge global scope, then the active isolated scope, then per-call keyword arguments (per-call wins). `Cronitor.scope` returns the current scope object.
 
+Cost on Ruby 3.1 and older: these versions have no fiber storage. While a `with_scope` block or a `Cronitor.job` block (with `Cronitor.ingest_key` set) is open in any thread, the SDK runs a process-wide `TracePoint` for fiber switches, so that two fibers of one thread do not share a scope. Every fiber switch in the process is slower during that time, also in other threads. Measured on Ruby 3.1.6: 200,000 calls of `Enumerator#next` take 56 ms with no open scope and 358 ms inside `with_scope`. Ruby 3.2 and later do not have this cost.
+
 Automatic breadcrumbs are enabled by default (`Cronitor.breadcrumbs_logger = [:logger, :http]`) whenever `Cronitor.ingest_key` is set, keeping up to `Cronitor.max_breadcrumbs` (100) entries per scope:
 - `:logger` records stdlib `Logger` entries at or above the logger's level (skipping `Cronitor.logger`).
 - `:http` records `Net::HTTP` requests with method, URL (without query strings or userinfo), and status code (skipping requests to Cronitor's own hosts).
 
 Set `Cronitor.breadcrumbs_logger = []` to disable automatic breadcrumbs.
 
-### Local variables
+### Changing or dropping events
 
-Local variables from the raising frame are captured by default when `Cronitor.ingest_key` is configured and attached to the top frame of the stack trace (up to 50 variables per frame, values inspected and cut to 256 characters). Sensitive variable names (such as passwords, secrets, tokens, API keys, cookies, sessions, cards, CVV/CVC, SSNs, and PINs) and values containing Luhn-valid 13-19 digit card numbers are replaced with `"[Filtered]"`. Local variables are the first field dropped if an event exceeds the size limit.
-
-To disable local variable capture:
+`Cronitor.before_send` takes a callable. The SDK calls it once for every event, after its own filters and before the event is cut to size and sent. It gets the event (a Hash with String keys) and a hint. The hint holds the exception object under `:exception` for an exception event, and it is empty for a message. Return the event to send it, or `nil` to drop it.
 
 ```ruby
-Cronitor.include_local_variables = false
+Cronitor.before_send = lambda do |event, hint|
+  next nil if hint[:exception].is_a?(Orders::Cancelled)   # drop the event
+
+  event['user']&.delete('email')                           # remove a field
+  event
+end
 ```
+
+If the hook raises, the event is dropped and a warning is logged: a hook that removes data and fails never lets the event out as it was. A return value that is not a Hash and not `nil` also drops the event, with a warning. The hook runs on the thread that captures the event, and it does not run for telemetry pings.
+
+### Local variables
+
+Local variable capture is off by default: an event holds no local variables until you turn it on.
+
+```ruby
+Cronitor.include_local_variables = true
+```
+
+With it on and `Cronitor.ingest_key` configured, the local variables of the raising frame, which include the arguments of that method, are attached to the top frame of the stack trace (up to 50 variables per frame, values inspected and cut to 256 characters). These values leave your machine and are stored with the event, so turn it on only when the code that raises does not hold personal data in its local variables. Sensitive variable names (such as passwords, secrets, tokens, API keys, cookies, sessions, cards, CVV/CVC, SSNs, and PINs) and values containing Luhn-valid 13-19 digit card numbers are replaced with `"[Filtered]"`. Local variables are the first field dropped if an event exceeds the size limit.
+
+The value of a local variable is sent as text. Strings, numbers, symbols, times, arrays, hashes, sets, ranges and structs are sent with their content (arrays and hashes: the first 10 items, 3 levels deep). For any other object the SDK sends only the class name, for example `#<User>`. It does not read the instance variables of the object, so a model object in a local variable does not put its database row in the event. A string local such as `email = params[:email]` is sent as it is, unless its name is sensitive.
+
+Cost, with local variable capture on: the SDK reads the local variables in a `TracePoint` for `raise`. Every `raise` in the process pays for it, also when the exception is rescued and never reported. Measured on Ruby 3.3 without YJIT: about 7 microseconds for each `raise` with two simple locals, about 28 microseconds with 30 locals, and about 0.1 milliseconds when the frame holds large hashes and arrays (the SDK copies at most 300 values for each `raise`). Code that does not raise is not slowed. If your application raises and rescues exceptions at a high rate, leave local variable capture off. With it off the SDK installs no `TracePoint` for `raise`.
+
+### Event size
+
+An event is at most 200 KB of JSON. Cronitor does not store a larger event, and the HTTP response does not report that. When an event is over the limit, the SDK removes data in this order until the event fits:
+
+1. local variables
+2. breadcrumbs
+3. source context lines around each frame
+4. `extra`
+5. all but the last 20 frames of each exception
+6. request data
+7. contexts
+
+The event then has an `extra._trimmed` entry that names what was removed, for example `local variables dropped; breadcrumbs dropped: event over 200 KB`. If the event is still over the limit after step 7, the SDK does not send it and logs a warning.
 
 ### Process exit and unhandled exceptions
 
@@ -180,6 +215,8 @@ Process.wait(pid)
 ### Exceptions inside `Cronitor.job`
 
 When a block passed to `Cronitor.job` raises an exception, Cronitor sends a best-effort `fail` ping, captures an unhandled exception event (when `Cronitor.ingest_key` is configured and auto-capture is enabled) bound to the same monitor key and series, and continues to re-raise the original exception.
+
+When `Cronitor.ingest_key` is set, the block runs in its own scope, like a `with_scope` block. User details, tags, contexts, extra data and breadcrumbs that the block sets are on the events of that job only. They are not on the events of the next job or on later events of the same thread.
 
 An exception that was already sent, by `capture_exception` inside the block or by a nested `Cronitor.job`, is not sent a second time. Nested jobs send one event, bound to the innermost job.
 
@@ -403,9 +440,10 @@ Cronitor.ingest_url = 'https://eu.cronitor.link'
 Cronitor.release = '5.4.0' # or ENV['CRONITOR_RELEASE']
 Cronitor.capture_exceptions = true # default true; disables all automatic capture (Cronitor.job and at_exit) when false
 Cronitor.project_root = Dir.pwd # default Dir.pwd; used for in_app frames and relative filenames
-Cronitor.include_local_variables = true # default true; captures filtered local variables on raise
+Cronitor.include_local_variables = true # default false; sends the filtered local variables of the raising frame
 Cronitor.breadcrumbs_logger = [:logger, :http] # default [:logger, :http]; set [] to disable
 Cronitor.max_breadcrumbs = 100 # default 100
+Cronitor.before_send = ->(event, hint) { event } # default nil; change an event, or return nil to drop it
 
 # seconds allowed for calls to the Cronitor REST API
 Cronitor.timeout = 20 # defaults to 10 can also be set with ENV['CRONITOR_TIMEOUT']

@@ -309,6 +309,115 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
   end
 
+  describe 'oversized response' do
+    # WebMock reads the whole body of a real response before the client sees it, so these examples
+    # run without it. They connect to 127.0.0.1 only.
+    around do |example|
+      WebMock.disable!
+      example.run
+    ensure
+      WebMock.enable!
+    end
+
+    # A server on 127.0.0.1 that answers one request with the given head and then writes the pieces
+    # until the client closes the connection. The queue gets the number of body bytes it could write.
+    def serve_once(head, pieces, pause: 0)
+      server = TCPServer.new('127.0.0.1', 0)
+      written = Queue.new
+      thread = Thread.new do
+        client = server.accept
+        request_head = +''
+        request_head << client.readpartial(4096) until request_head.include?("\r\n\r\n")
+        client.write(head)
+        count = 0
+        begin
+          pieces.each do |piece|
+            client.write(piece)
+            count += piece.bytesize
+            sleep(pause) if pause.positive?
+          end
+        rescue SystemCallError, IOError
+          nil
+        end
+        written << count
+        client.close
+      rescue SystemCallError, IOError
+        written << -1
+      ensure
+        server.close
+      end
+      [server.addr[1], written, thread]
+    end
+
+    def megabytes(count)
+      piece = 'x' * 65_536
+      Enumerator.new { |out| (count * 16).times { out << piece } }
+    end
+
+    it 'stops reading the body of an envelope response after a few kilobytes' do
+      head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: #{64 * 1_048_576}\r\n\r\n"
+      port, written, thread = serve_once(head, megabytes(64))
+      Cronitor.ingest_key = test_ingest_key
+      Cronitor.ingest_url = "http://127.0.0.1:#{port}"
+      log = StringIO.new
+      Cronitor.logger = Logger.new(log)
+
+      Cronitor.capture_message('answered with a large body')
+      expect(Cronitor.flush(timeout: 20.0)).to be(true)
+      thread.join(20)
+
+      expect(written.pop).to be_between(1, 32 * 1_048_576)
+      expect(log.string).to eq('')
+    end
+
+    it 'stops inflating a gzip body after a few kilobytes' do
+      gzip = StringIO.new(''.b)
+      writer = Zlib::GzipWriter.new(gzip)
+      64.times { writer.write("\0" * 1_048_576) }
+      writer.close
+      body = gzip.string
+      pieces = body.scan(/.{1,512}/mn).map { |piece| "#{piece.bytesize.to_s(16)}\r\n#{piece}\r\n" }
+      head = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n"
+      port, written, thread = serve_once(head, pieces, pause: 0.002)
+      Cronitor.ingest_key = test_ingest_key
+      Cronitor.ingest_url = "http://127.0.0.1:#{port}"
+
+      Cronitor.capture_message('answered with a gzip bomb')
+      expect(Cronitor.flush(timeout: 20.0)).to be(true)
+      thread.join(20)
+
+      expect(pieces.sum(&:bytesize)).to be > 60_000
+      expect(written.pop).to be_between(1, 30_000)
+    end
+
+    it 'reads the status and the rate limit headers of a response with a large body' do
+      head = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Length: #{64 * 1_048_576}\r\n\r\n"
+      port, written, thread = serve_once(head, megabytes(64))
+      Cronitor.ingest_key = test_ingest_key
+      Cronitor.ingest_url = "http://127.0.0.1:#{port}"
+      log = StringIO.new
+      Cronitor.logger = Logger.new(log)
+
+      Cronitor.capture_message('rate limited with a large body')
+      expect(Cronitor.flush(timeout: 20.0)).to be(true)
+      thread.join(20)
+
+      expect(written.pop).to be_between(1, 32 * 1_048_576)
+      expect(log.string).to include('HTTP 429', 'not sending for 7 seconds')
+    end
+
+    it 'stops reading the body of a ping response after a few kilobytes' do
+      head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: #{64 * 1_048_576}\r\n\r\n"
+      port, written, thread = serve_once(head, megabytes(64))
+      Cronitor.ingest_url = "http://127.0.0.1:#{port}"
+
+      expect(Cronitor::Monitor.new('nightly-import').ping(state: 'run')).to be(true)
+      thread.join(20)
+
+      expect(written.pop).to be_between(1, 32 * 1_048_576)
+    end
+  end
+
   describe 'capture_exception' do
     it 'captures exception with backtrace, source context, and cause chain' do
       Cronitor.ingest_key = test_ingest_key
@@ -795,6 +904,49 @@ RSpec.describe 'Cronitor Error Tracking' do
         .to_return(status: 404, body: 'Not Found')
 
       expect { Cronitor::ErrorGroup.new('missing').data }.to raise_error(Cronitor::ErrorGroupNotFound)
+    end
+  end
+
+  describe 'keys in inspect output' do
+    let(:secret_api_key) { 'a9c1a9c1a9c1a9c1a9c1a9c1a9c1a9c1' }
+    let(:secret_ingest_key) { '1a2b3c4d5e6f70811a2b3c4d5e6f7081' }
+
+    def printed(object)
+      require 'pp'
+      [object.inspect, object.to_s, PP.pp(object, +''), [object].inspect].join("\n")
+    end
+
+    it 'does not show the API key of a Monitor' do
+      monitor = Cronitor::Monitor.new('nightly-import', api_key: secret_api_key, env: 'staging')
+      monitor.data = { key: 'nightly-import', name: 'Nightly import' }
+
+      expect(printed(monitor)).not_to include(secret_api_key)
+      expect(monitor.inspect).to include('Cronitor::Monitor', 'nightly-import', 'staging', '[Filtered]')
+      expect(monitor.api_key).to eq(secret_api_key)
+    end
+
+    it 'does not show the API key or the ingest key of an ErrorApp' do
+      app = Cronitor::ErrorApp.new('app_123', api_key: secret_api_key)
+      app.data = { key: 'app_123', name: 'Billing API', ingest_key: secret_ingest_key }
+
+      expect(printed(app)).not_to include(secret_api_key)
+      expect(printed(app)).not_to include(secret_ingest_key)
+      expect(app.inspect).to include('Cronitor::ErrorApp', 'app_123', '[Filtered]')
+      expect(app.ingest_key).to eq(secret_ingest_key)
+    end
+
+    it 'does not show the API key of an ErrorGroup' do
+      group = Cronitor::ErrorGroup.new('grp_9', api_key: secret_api_key)
+      group.data = { key: 'grp_9', status: 'unresolved' }
+
+      expect(printed(group)).not_to include(secret_api_key)
+      expect(group.inspect).to include('Cronitor::ErrorGroup', 'grp_9', '[Filtered]')
+    end
+
+    it 'shows nil for an API key that is not set' do
+      Cronitor.api_key = nil
+
+      expect(Cronitor::Monitor.new('nightly-import').inspect).to include('api_key=nil')
     end
   end
 
