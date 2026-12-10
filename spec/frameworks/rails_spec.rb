@@ -1,0 +1,119 @@
+# frozen_string_literal: true
+
+# Boots a minimal real Rails application. Skipped entirely when Rails is not in the bundle
+# (the default Gemfile); run through gemfiles/rails_*.gemfile in CI.
+begin
+  require 'logger'
+  require 'rails'
+  require 'action_controller/railtie'
+  require 'action_view/railtie'
+  require 'active_job/railtie'
+rescue LoadError
+  return
+end
+
+require 'spec_helper'
+require 'rack/mock'
+require 'cronitor/rails'
+require_relative 'support/capture_helper'
+
+Cronitor.ingest_key = FrameworkCaptureHelper::INGEST_KEY
+
+class CronitorSpecRailsApp < Rails::Application
+  config.root = File.expand_path('support', __dir__)
+  config.load_defaults "#{Rails::VERSION::MAJOR}.#{Rails::VERSION::MINOR}".to_f
+  config.eager_load = false
+  config.secret_key_base = 'a' * 64
+  config.hosts.clear
+  config.consider_all_requests_local = false
+  config.logger = Logger.new(IO::NULL)
+  config.active_job.queue_adapter = :inline
+end
+Rails.application.initialize!
+
+class CronitorSpecJob < ActiveJob::Base
+  def perform(_email)
+    raise IOError.new('job failed')
+  end
+end
+
+class CronitorSpecController < ActionController::Base
+  def ok
+    render plain: 'ok'
+  end
+
+  def explode
+    raise KeyError.new('order exploded')
+  end
+
+  def handled
+    Rails.error.handle(ArgumentError) { raise ArgumentError.new('handled') }
+    render plain: 'handled'
+  end
+
+  def broken_view
+    render inline: '<%= raise KeyError.new("missing price") %>'
+  end
+
+  def job
+    CronitorSpecJob.perform_later('ada@example.com')
+    render plain: 'unreachable'
+  end
+end
+
+Rails.application.routes.draw do
+  get '/ok', to: 'cronitor_spec#ok'
+  get '/explode', to: 'cronitor_spec#explode'
+  get '/handled', to: 'cronitor_spec#handled'
+  get '/broken_view', to: 'cronitor_spec#broken_view'
+  get '/job', to: 'cronitor_spec#job'
+end
+
+RSpec.describe "Rails integration against real Rails #{Rails.version}" do
+  include FrameworkCaptureHelper
+
+  let(:request) { Rack::MockRequest.new(Rails.application) }
+
+  it 'installs the middleware, the ActiveJob hook and the controller concern' do
+    names = Rails.application.middleware.map { |m| m.klass.to_s }
+    expect(names).to include('Cronitor::Rails::CaptureExceptions', 'Cronitor::Rails::RescuedExceptionInterceptor')
+    expect(ActiveJob::Base.ancestors).to include(Cronitor::ActiveJob::Instrumentation)
+  end
+
+  it 'sends exactly one event for an unhandled controller error' do
+    expect(request.get('/explode').status).to eq(500)
+
+    expect(events.length).to eq(1)
+    expect(mechanisms).to eq(['rails'])
+    expect(events.first['transaction']).to eq('CronitorSpecController#explode')
+    expect(events.first['exception']['values'].last['mechanism']['handled']).to be(false)
+  end
+
+  it 'sends nothing for successful requests and routing errors' do
+    expect(request.get('/ok').status).to eq(200)
+    expect(request.get('/no-such-route').status).to eq(404)
+    expect(events).to be_empty
+  end
+
+  it 'sends one handled event for Rails.error.handle' do
+    expect(request.get('/handled').status).to eq(200)
+
+    expect(events.length).to eq(1)
+    expect(events.first['exception']['values'].last['mechanism']['handled']).to be(true)
+  end
+
+  it 'sends exactly one event for a failing ActiveJob run inline in a request' do
+    expect(request.get('/job').status).to eq(500)
+
+    expect(events.length).to eq(1)
+    expect(mechanisms).to eq(['active_job'])
+    expect(events.first['transaction']).to eq('CronitorSpecJob')
+  end
+
+  it 'sends exactly one event for an error raised while rendering a view' do
+    pending 'ActionView::Template::Error and its cause are both captured (two events per request)'
+    expect(request.get('/broken_view').status).to eq(500)
+
+    expect(events.length).to eq(1)
+  end
+end
