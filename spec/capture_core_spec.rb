@@ -339,7 +339,9 @@ RSpec.describe 'Cronitor core error capture' do
         deep = []
         20_000.times { deep = [deep] }
         id = Cronitor.capture_message('deep extra', extra: { deep: deep })
-        print [id.class, sent.length, sent.first.to_s.include?('unrepresentable Array')].inspect
+        # with the key filter of the integrations loaded, that filter cuts the value first
+        cut = defined?(Cronitor::Filtering) ? '["[Filtered]"]' : 'unrepresentable Array'
+        print [id.class, sent.length, sent.first.to_s.include?(cut)].inspect
       RUBY
       out, status = Open3.capture2e(RbConfig.ruby, '-I', File.expand_path('../lib', __dir__), '-e', script)
 
@@ -368,7 +370,9 @@ RSpec.describe 'Cronitor core error capture' do
         cycle = [1]
         cycle << cycle
         Cronitor.capture_message('cycle', extra: { cycle: cycle })
-        print [sent.length, sent.last.to_s.include?('[1, [...]]')].inspect
+        # with the key filter of the integrations loaded, that filter ends the cycle first
+        cut = defined?(Cronitor::Filtering) ? '[1,"[Filtered]"]' : '[1, [...]]'
+        print [sent.length, sent.last.to_s.include?(cut)].inspect
       RUBY
       out, status = Open3.capture2e(RbConfig.ruby, '-I', File.expand_path('../lib', __dir__), '-e', script)
 
