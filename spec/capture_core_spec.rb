@@ -333,6 +333,26 @@ RSpec.describe 'Cronitor core error capture' do
     end
   end
 
+  describe 'captured and opted-out marks' do
+    it 'keeps the captured mark while the exception object is alive' do
+      error = RuntimeError.new('marked as captured')
+      Cronitor.capture_exception(error)
+      GC.start
+
+      expect(Cronitor::Capture.captured?(error)).to be(true)
+      expect(Cronitor::Capture.captured?(RuntimeError.new('another object'))).to be(false)
+    end
+
+    it 'keeps the opt-out mark while the exception object is alive' do
+      error = RuntimeError.new('marked as opted out')
+      Cronitor::Capture.mark_opted_out(error)
+      GC.start
+
+      expect(Cronitor::Capture.opted_out?(error)).to be(true)
+      expect(Cronitor::Capture.captured?(error)).to be(false)
+    end
+  end
+
   describe 'at_exit capture' do
     it 'skips an exception re-raised from Cronitor.job with capture_exceptions: false' do
       allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
