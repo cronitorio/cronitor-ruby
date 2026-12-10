@@ -157,6 +157,47 @@ RSpec.describe 'Cronitor core error capture' do
     end
   end
 
+  describe 'hostile values on a scope object' do
+    let(:hostile) do
+      Class.new do
+        def to_s
+          raise 'no to_s'
+        end
+
+        def inspect
+          raise 'no inspect'
+        end
+      end.new
+    end
+
+    it 'does not raise into the host when to_s of a name, key or message raises' do
+      bad = hostile
+
+      expect do
+        Cronitor.with_scope do |scope|
+          scope.transaction = 'orders#show'
+          scope.transaction = bad
+          scope.set_user(bad => 1)
+          scope.set_tag(bad, 1)
+          scope.set_tags(bad => 1)
+          scope.set_context(bad, {})
+          scope.set_context('order', bad => 1)
+          scope.set_extra(bad, 1)
+          scope.set_extras(bad => 1)
+          scope.add_breadcrumb(bad)
+          scope.add_breadcrumb('charge', category: bad)
+          scope.add_breadcrumb('charge', data: { bad => 1 })
+          scope.set_tag('kept', 'yes')
+          Cronitor.capture_message('sent with the valid scope data')
+        end
+      end.not_to raise_error
+
+      expect(captured_events.length).to eq(1)
+      expect(captured_events.first['transaction']).to eq('orders#show')
+      expect(captured_events.first['tags']).to include('kept' => 'yes')
+    end
+  end
+
   describe 'frame shaping' do
     it 'splits module/function, omits template functions, shapes in_app/filename, and drops duplicate outer traces' do
       root = '/srv/shop'

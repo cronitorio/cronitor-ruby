@@ -279,12 +279,16 @@ module Cronitor
         end
         @user.dup
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_tag(key, value)
       return nil if key.nil?
 
       with_lock { @tags[key.to_s] = value }
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_tags(hash)
@@ -297,6 +301,8 @@ module Cronitor
           @tags[key.to_s] = value
         end
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_context(name, context)
@@ -312,12 +318,16 @@ module Cronitor
           @unset_contexts.delete(key)
         end
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_extra(key, value)
       return nil if key.nil?
 
       with_lock { @extra[key.to_s] = value }
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def set_extras(hash)
@@ -330,6 +340,8 @@ module Cronitor
           @extra[key.to_s] = value
         end
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def transaction=(name)
@@ -337,6 +349,8 @@ module Cronitor
         @transaction = name.nil? ? nil : name.to_s
         @transaction_set = true
       end
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def request=(req)
@@ -360,6 +374,8 @@ module Cronitor
       crumb['data'] = sanitize_breadcrumb_data(data) if data.is_a?(Hash)
 
       @breadcrumbs.push(crumb)
+    rescue StandardError => e
+      scope_change_failed(e)
     end
 
     def clear_breadcrumbs
@@ -521,6 +537,13 @@ module Cronitor
         len -= 1
       end
       ''
+    end
+
+    # The methods that change the scope never raise into the application, also when a name, key or
+    # message cannot be made a String.
+    def scope_change_failed(error)
+      Cronitor.log_internal(:warn, "Cronitor could not change the scope: #{error}")
+      nil
     end
 
     def normalize_timestamp(value)
