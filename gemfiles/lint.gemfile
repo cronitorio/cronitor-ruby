@@ -1,0 +1,10 @@
+# frozen_string_literal: true
+
+# rubocop-rspec 2.x cannot be loaded by current rubocop releases (rubocop-rspec_rails calls the removed
+# `inject_defaults!(project_root)`), so the unpinned development dependencies in cronitor.gemspec do not
+# give a working `bundle exec rubocop`. These pins do.
+source 'https://rubygems.org'
+
+gem 'rubocop', '1.71.2'
+gem 'rubocop-rake', '0.5.1'
+gem 'rubocop-rspec', '2.31.0'
