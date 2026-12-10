@@ -550,7 +550,10 @@ module Cronitor
 
         begin
           headers = Ingest.request_headers(ingest_key)
-          response = @send.call(url, Ingest.gzip_bytes(body), headers, Cronitor.ingest_timeout)
+          data = Ingest.gzip_bytes(body)
+          response = Hosts.walk(url.delete_suffix('/e'), events: true) do |host|
+            @send.call("#{host}/e", data, headers, Cronitor.ingest_timeout)
+          end
         rescue StandardError => e
           report_send_failure("Cronitor could not send an envelope to #{url}: #{e}")
           return

@@ -9,7 +9,7 @@ require 'rbconfig'
 
 RSpec.describe 'Cronitor Error Tracking' do
   let(:test_ingest_key) { 'ing_test123' }
-  let(:envelope_url) { 'https://cronitor.link/e' }
+  let(:envelope_url) { 'https://ingest.monitor.io/e' }
   let(:test_api_key) { 'rest_api_key_123' }
 
   around do |example|
@@ -29,7 +29,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     previous_transport = Cronitor::Ingest.set_transport(Cronitor::Ingest::Transport.new)
     Cronitor.logger = Logger.new(StringIO.new)
     Cronitor.ingest_key = nil
-    Cronitor.ingest_url = 'https://cronitor.link'
+    Cronitor.ingest_url = 'https://ingest.monitor.io'
     Cronitor.release = nil
     Cronitor.environment = nil
     Cronitor.capture_exceptions = true
@@ -88,8 +88,8 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(status).to be_success, out
       warnings = out.lines.grep(/CRONITOR_TELEMETRY_DOMAIN/)
       expect(warnings.length).to eq(1)
-      expect(warnings.first).to include('WARN', 'CRONITOR_INGEST_URL', 'https://eu.cronitor.link')
-      expect(out.lines.last(2)).to eq(["https://cronitor.link/p/a/k\n"] * 2)
+      expect(warnings.first).to include('WARN', 'CRONITOR_INGEST_URL', 'https://eu.ingest.monitor.io')
+      expect(out.lines.last(2)).to eq(["https://ingest.monitor.io/p/a/k\n"] * 2)
     end
   end
 
@@ -111,7 +111,7 @@ RSpec.describe 'Cronitor Error Tracking' do
         )
       )
       expect(HTTParty).to receive(:get)
-        .with('https://cronitor.link/p/key/nightly-import', hash_including(timeout: 2.5))
+        .with('https://ingest.monitor.io/p/key/nightly-import', hash_including(timeout: 2.5))
         .and_return(instance_double(HTTParty::Response, code: 200))
 
       Cronitor::Monitor.new('nightly-import', api_key: 'key').ping
@@ -164,7 +164,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       [nil, '', '  '].each do |empty|
         Cronitor.ingest_url = empty
         expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping_api_url).to eq(
-          'https://cronitor.link/p/key/nightly-import'
+          'https://ingest.monitor.io/p/key/nightly-import'
         )
       end
     end
@@ -182,7 +182,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
     it 'posts to /e on the default host' do
       expect(Cronitor::Ingest.credentials_from_key('ing_abc123')).to eq(
-        ['ing_abc123', 'https://cronitor.link/e', 'https://ing_abc123@cronitor.link/1']
+        ['ing_abc123', 'https://ingest.monitor.io/e', 'https://ing_abc123@ingest.monitor.io/1']
       )
     end
 
@@ -196,6 +196,98 @@ RSpec.describe 'Cronitor Error Tracking' do
       [nil, '', '   ', 123].each do |bad|
         expect(Cronitor::Ingest.credentials_from_key(bad)).to be_nil
       end
+    end
+  end
+
+  describe 'ingest hosts' do
+    let(:monitor) { Cronitor::Monitor.new('nightly-import') }
+
+    after { Cronitor::Hosts.instance_variable_set(:@answered, nil) }
+
+    def stub_ping(host, key = test_api_key)
+      stub_request(:get, "#{host}/p/#{key}/nightly-import")
+        .with(query: hash_including('state' => 'run', 'metric' => 'count:1'))
+    end
+
+    def ping(target = monitor)
+      target.ping(state: 'run', metrics: { count: 1 })
+    end
+
+    it 'pings with the ingest key when there is no API key, and with the API key when both are set' do
+      Cronitor.ingest_key = ' ing_Key123 '
+      with_api_key = stub_ping('https://ingest.monitor.io').to_return(status: 200)
+      with_ingest_key = stub_ping('https://ingest.monitor.io', 'ing_Key123').to_return(status: 200)
+
+      expect(ping).to be(true)
+      expect(with_api_key).to have_been_requested.once
+      expect(with_ingest_key).not_to have_been_requested
+
+      Cronitor.api_key = nil
+      expect(ping(Cronitor::Monitor.new('nightly-import'))).to be(true)
+      expect(with_ingest_key).to have_been_requested.once
+    end
+
+    it 'sends a ping to the next host when a host does not answer, and stops at an HTTP response' do
+      first = stub_ping('https://ingest.monitor.io').to_return(status: 500).then.to_raise(SocketError)
+      second = stub_ping('https://cronitor.link').to_timeout
+      third = stub_ping('https://cronitor.io').to_return(status: 200)
+
+      expect(ping).to be(false)
+      expect(second).not_to have_been_requested
+
+      expect(ping).to be(true)
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.once
+      expect(third).to have_been_requested.once
+    end
+
+    it 'starts the next ping at the host that answered, then tries the other hosts' do
+      first = stub_ping('https://ingest.monitor.io').to_raise(SocketError).then.to_return(status: 200)
+      second = stub_ping('https://cronitor.link').to_return(status: 200).then.to_raise(SocketError)
+
+      2.times { expect(ping).to be(true) }
+
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.twice
+    end
+
+    %w[https://eu.ingest.monitor.io https://eu.cronitor.link].each do |ingest_url|
+      it "sends pings to the EU hosts only when the ingest URL is #{ingest_url}" do
+        Cronitor.ingest_url = ingest_url
+        first = stub_ping('https://eu.ingest.monitor.io').to_raise(Errno::ECONNREFUSED)
+        second = stub_ping('https://eu.cronitor.link').to_raise(Errno::ECONNREFUSED)
+        allow(monitor).to receive(:sleep)
+
+        expect(ping).to be(false)
+
+        expect(first).to have_been_requested.times(4)
+        expect(second).to have_been_requested.times(4)
+        expect(WebMock).not_to have_requested(:any, %r{//(ingest\.monitor\.io|cronitor\.link|cronitor\.io)/})
+      end
+    end
+
+    it 'sends pings to a custom ingest URL only' do
+      Cronitor.ingest_url = 'https://ping.example.com'
+      custom = stub_ping('https://ping.example.com').to_raise(SocketError)
+      allow(monitor).to receive(:sleep)
+
+      expect(ping).to be(false)
+
+      expect(custom).to have_been_requested.times(4)
+      expect(WebMock).not_to have_requested(:any, /monitor\.io|cronitor/)
+    end
+
+    it 'sends an error event to the second host when the first does not answer, and never to cronitor.io' do
+      Cronitor.ingest_key = test_ingest_key
+      first = stub_request(:post, 'https://ingest.monitor.io/e').to_raise(SocketError)
+      second = stub_request(:post, 'https://cronitor.link/e').to_raise(SocketError).then.to_return(status: 200)
+
+      2.times { Cronitor.capture_message('first host is down') }
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.twice
+      expect(WebMock).not_to have_requested(:any, %r{//cronitor\.io/})
     end
   end
 
@@ -227,7 +319,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
       decoded = decode_envelope(captured_req.body)
       expect(decoded[:headers]['event_id']).to eq(event_id)
-      expect(decoded[:headers]['dsn']).to eq('https://ing_test123@cronitor.link/1')
+      expect(decoded[:headers]['dsn']).to eq('https://ing_test123@ingest.monitor.io/1')
       expect(decoded[:headers]['sdk']).to eq('name' => 'cronitor-ruby', 'version' => Cronitor::VERSION)
       expect(decoded[:item_headers]['type']).to eq('event')
       expect(decoded[:item_headers]['content_type']).to eq('application/json')
@@ -284,6 +376,7 @@ RSpec.describe 'Cronitor Error Tracking' do
         .to_return(status: 200, body: '{}').then
         .to_return(status: 500).then
         .to_raise(Errno::ECONNREFUSED)
+      stub_request(:post, 'https://cronitor.link/e').to_raise(Errno::ECONNREFUSED)
 
       5.times { Cronitor.capture_message('failing') }
       expect(Cronitor.flush(timeout: 2.0)).to be(true)

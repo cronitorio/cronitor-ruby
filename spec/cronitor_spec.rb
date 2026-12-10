@@ -243,7 +243,7 @@ RSpec.describe Cronitor do
     end
 
     context "when a custom ingest URL is set" do
-      after { Cronitor.ingest_url = 'https://cronitor.link' }
+      after { Cronitor.ingest_url = 'https://ingest.monitor.io' }
 
       it "uses the custom host in the ping request" do
         Cronitor.ingest_url = 'ping.com'
