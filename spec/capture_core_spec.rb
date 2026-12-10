@@ -217,6 +217,50 @@ RSpec.describe 'Cronitor core error capture' do
     end
   end
 
+  describe 'in-app frames' do
+    def frames_for(backtrace)
+      error = RuntimeError.new('frames')
+      error.set_backtrace(backtrace)
+      Cronitor.capture_exception(error)
+      captured_events.last['exception']['values'].last['stacktrace']['frames'].reverse
+    end
+
+    it 'marks every frame under project_root as in-app, except vendor and gem paths' do
+      root = '/srv/shop'
+      Cronitor.project_root = root
+
+      frames = frames_for(
+        [
+          "#{root}/scripts/nightly/export.rb:3:in 'Export#run'",
+          "#{root}/export.rb:9:in '<main>'",
+          "#{root}/app/models/order.rb:4:in 'Order#total'",
+          "#{root}/vendor/bundle/ruby/3.3.0/gems/rack-3.0.0/lib/rack.rb:1:in 'Rack#call'",
+          "#{root}/vendor/plugins/legacy/lib/legacy.rb:1:in 'Legacy#run'",
+          "/opt/other/lib/tool.rb:5:in 'Tool#run'",
+          "<internal:kernel>:187:in 'Kernel#loop'"
+        ]
+      )
+
+      expect(frames.map { |f| f['in_app'] }).to eq([true, true, true, false, false, false, false])
+      expect(frames.first(3).map { |f| f['filename'] }).to eq(
+        ['scripts/nightly/export.rb', 'export.rb', 'app/models/order.rb']
+      )
+    end
+
+    it 'does not mark files of the Ruby installation as in-app when they are under project_root' do
+      Cronitor.project_root = '/'
+
+      frames = frames_for(
+        [
+          "/srv/shop/run.rb:9:in '<main>'",
+          "#{RbConfig::CONFIG['rubylibdir']}/json/common.rb:1:in 'JSON.parse'"
+        ]
+      )
+
+      expect(frames.map { |f| f['in_app'] }).to eq([true, false])
+    end
+  end
+
   describe 'local variables' do
     def raise_with_locals
       order_id = 42
