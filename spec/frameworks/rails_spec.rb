@@ -38,6 +38,14 @@ class CronitorSpecJob < ActiveJob::Base
   end
 end
 
+class CronitorSpecMonitoredJob < ActiveJob::Base
+  include Cronitor::ActiveJob
+
+  def perform(_email)
+    raise IOError.new('monitored job failed')
+  end
+end
+
 class CronitorSpecController < ActionController::Base
   def ok
     render plain: 'ok'
@@ -60,6 +68,11 @@ class CronitorSpecController < ActionController::Base
     CronitorSpecJob.perform_later('ada@example.com')
     render plain: 'unreachable'
   end
+
+  def monitored_job
+    CronitorSpecMonitoredJob.perform_later('ada@example.com')
+    render plain: 'unreachable'
+  end
 end
 
 Rails.application.routes.draw do
@@ -68,6 +81,7 @@ Rails.application.routes.draw do
   get '/handled', to: 'cronitor_spec#handled'
   get '/broken_view', to: 'cronitor_spec#broken_view'
   get '/job', to: 'cronitor_spec#job'
+  get '/monitored_job', to: 'cronitor_spec#monitored_job'
   post '/signup', to: 'cronitor_spec#explode'
 end
 
@@ -119,6 +133,15 @@ RSpec.describe "Rails integration against real Rails #{Rails.version}" do
 
     expect(events.first['contexts']['active_job']).to include('argument_types' => ['String'])
     expect(JSON.generate(events.first['contexts'])).not_to include('ada@example.com')
+  end
+
+  it 'describes the running job in the event of a job that includes Cronitor::ActiveJob' do
+    Cronitor.api_key = 'fake_api_key_spec'
+    allow(Cronitor).to receive(:safe_ping).and_return(true)
+    expect(request.get('/monitored_job').status).to eq(500)
+
+    expect(events.length).to eq(1)
+    expect(events.first['contexts']['active_job']).to include('executions' => 1, 'argument_types' => ['String'])
   end
 
   it 'sends no value of the request body by default' do

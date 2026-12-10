@@ -46,9 +46,12 @@ module Cronitor
       return unless target
 
       target.prepend(Instrumentation) unless target.ancestors.include?(Instrumentation)
-      if target.respond_to?(:prepend_around_perform) && !target.ancestors.include?(ContextRefresh)
+      # ActiveJob fills in the arguments and counts the execution after perform_now starts. This
+      # callback runs before the other perform callbacks and writes the job context again, so that an
+      # event sent from a callback describes the job that runs.
+      if target.respond_to?(:set_callback) && !target.ancestors.include?(ContextRefresh)
         target.include(ContextRefresh)
-        target.prepend_around_perform(:cronitor_refresh_active_job_context)
+        target.set_callback(:perform, :around, :cronitor_refresh_active_job_context, prepend: true)
       end
     rescue StandardError => e
       Cronitor.log_internal(:warn, "Cronitor could not install ActiveJob integration: #{e}")

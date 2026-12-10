@@ -616,6 +616,17 @@ RSpec.describe 'Cronitor framework integrations' do
       end
     end
 
+    it 'adds the context refresh as the first perform callback of the job class' do
+      calls = []
+      job_class = Class.new do
+        define_singleton_method(:set_callback) { |*args, **options| calls << [args, options] }
+      end
+
+      2.times { Cronitor::ActiveJob.install!(job_class) }
+
+      expect(calls).to eq([[%i[perform around cronitor_refresh_active_job_context], { prepend: true }]])
+    end
+
     it 'matches cronitor_activejob concern behavior for pings, custom key, disabled flag, and monitor/series tags' do
       Cronitor.api_key = 'api_key_123'
       ping_calls = []
