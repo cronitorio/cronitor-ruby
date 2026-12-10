@@ -51,6 +51,16 @@ class CronitorSpecController < ActionController::Base
     render plain: 'ok'
   end
 
+  def report
+    FrameworkCaptureHelper.report_notice
+    render plain: 'noticed'
+  end
+
+  def quiet_report
+    FrameworkCaptureHelper.report_notice(tagged: false)
+    render plain: 'noticed'
+  end
+
   def explode
     raise KeyError.new('order exploded')
   end
@@ -83,6 +93,8 @@ Rails.application.routes.draw do
   get '/job', to: 'cronitor_spec#job'
   get '/monitored_job', to: 'cronitor_spec#monitored_job'
   post '/signup', to: 'cronitor_spec#explode'
+  post '/report', to: 'cronitor_spec#report'
+  post '/quiet_report', to: 'cronitor_spec#quiet_report'
 end
 
 CRONITOR_SPEC_SIGNUP_BODY = JSON.generate(email: 'ada@example.com', plan: 'pro')
@@ -111,6 +123,24 @@ RSpec.describe "Rails integration against real Rails #{Rails.version}" do
     expect(request.get('/ok').status).to eq(200)
     expect(request.get('/no-such-route').status).to eq(404)
     expect(events).to be_empty
+  end
+
+  it 'sends a message captured in a controller action with the data of that request' do
+    expect(request.post('/report', pii_headers).status).to eq(200)
+
+    expect(events.map { |e| e['transaction'] }).to eq(['CronitorSpecController#report'])
+    expect_notice(events.first)
+    expect(events.first['request']).to include('method' => 'POST', 'url' => 'http://example.org/report')
+    expect_no_pii(events.first)
+  end
+
+  it 'keeps the tag and the breadcrumb of a request out of the message of the next request' do
+    request.post('/report')
+    request.post('/quiet_report')
+
+    expect_notice_scope(events.first)
+    expect_notice(events.last)
+    expect_no_notice_scope(events.last)
   end
 
   it 'sends one handled event for Rails.error.handle' do
