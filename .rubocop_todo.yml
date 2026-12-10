@@ -203,6 +203,7 @@ RSpec/DescribeClass:
     - 'spec/frameworks/rack_spec.rb'
     - 'spec/frameworks/rails_spec.rb'
     - 'spec/frameworks/sidekiq_spec.rb'
+    - 'spec/gemspec_spec.rb'
     - 'spec/integrations_spec.rb'
 
 # Offense count: 67
