@@ -402,7 +402,7 @@ module Cronitor
         []
       end
 
-      # "a=1&b=2&flag" as "a=[Filtered]&b=[Filtered]&flag": the names stay, the values do not.
+      # One token of an SQL statement: a name, a keyword or a placeholder as it is, "?" for a literal.
       def sql_token(scanner)
         if (kept = scanner.scan(SQL_KEPT_RE))
           kept
@@ -430,6 +430,7 @@ module Cronitor
         '?'
       end
 
+      # "a=1&b=2&flag" as "a=[Filtered]&b=[Filtered]&flag": the names stay, the values do not.
       def mask_query_values(str)
         str.split('&', -1).map do |segment|
           key, value = segment.split('=', 2)
