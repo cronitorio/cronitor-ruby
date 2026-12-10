@@ -1255,6 +1255,98 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'secrets in exception and message text' do
+    let(:secret_text) do
+      'import failed token=tokvalue123 Authorization: Bearer abc.def.ghi ' \
+        'url https://dbuser:dbpass99@db.example.test/x card 5555555555554444 ' \
+        'callback /cb?code=oauthcode123&page=2 for jane@example.test from 198.51.100.131'
+    end
+    let(:secrets) { /tokvalue123|abc\.def\.ghi|dbuser|dbpass99|5555555555554444|oauthcode123/ }
+
+    it 'scrubs the value of an exception and of its cause' do
+      error = begin
+        begin
+          raise ArgumentError, 'login failed password=hunter2'
+        rescue ArgumentError
+          raise secret_text
+        end
+      rescue RuntimeError => e
+        e
+      end
+
+      Cronitor.capture_exception(error)
+
+      cause, raised = captured_events.first['exception']['values']
+      expect(cause['value']).to eq('login failed password=[Filtered]')
+      expect(raised['value']).not_to match(secrets)
+      expect(raised['value']).to eq(
+        'import failed token=[Filtered] Authorization: [Filtered] ' \
+        'url https://[Filtered]@db.example.test/x card [Filtered] ' \
+        'callback /cb?code=[Filtered]&page=2 for jane@example.test from 198.51.100.131'
+      )
+      expect(error.message).to eq(secret_text)
+    end
+
+    it 'scrubs the text of a message' do
+      Cronitor.capture_message(secret_text)
+
+      formatted = captured_events.first['message']['formatted']
+      expect(formatted).not_to match(secrets)
+      expect(formatted).to start_with('import failed token=[Filtered] Authorization: [Filtered] url https://[Filtered]@')
+      expect(formatted).to end_with('for jane@example.test from 198.51.100.131')
+    end
+
+    it 'scrubs with send_default_pii on, too' do
+      Cronitor.send_default_pii = true
+
+      Cronitor.capture_message(secret_text)
+      Cronitor.capture_exception(RuntimeError.new(secret_text))
+
+      expect(captured_events.first['message']['formatted']).not_to match(secrets)
+      expect(captured_events.last['exception']['values'].last['value']).not_to match(secrets)
+    end
+
+    it 'removes a secret that crosses the length limit of the text' do
+      limit = Cronitor::Capture::MAX_VALUE_LENGTH
+      text = "#{'x' * (limit - 20)} https://deploy:s3cr3tpass@db.internal/app #{'y' * 50_000}"
+
+      Cronitor.capture_message(text)
+      Cronitor.capture_exception(RuntimeError.new(text))
+
+      [captured_events.first['message']['formatted'],
+       captured_events.last['exception']['values'].last['value']].each do |sent|
+        expect(sent.length).to eq(limit)
+        expect(sent).not_to match(/deploy|s3cr3/)
+      end
+    end
+
+    it 'keeps text without a secret as it is' do
+      Cronitor.capture_message('Order 42 failed: Author: Jane Doe, 3 items, pinned: true, at 12:34:56')
+
+      expect(captured_events.first['message']['formatted'])
+        .to eq('Order 42 failed: Author: Jane Doe, 3 items, pinned: true, at 12:34:56')
+    end
+
+    it 'scrubs 100 KB of hostile text in linear time' do
+      hostile = [
+        'a=' * 50_000, 'password=' * 11_000, "#{'https://' * 12_500}@", 'x://' * 25_000, '?a=&' * 25_000,
+        '"k": ' * 20_000, ':k => ' * 17_000, '{[' * 50_000, '4' * 100_000, '4111 ' * 20_000, "token='#{'\\' * 99_000}",
+        "#{'Bearer ' * 14_000}x", "secret: #{'{' * 100_000}", "api_key=#{'"' * 100_000}"
+      ]
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      hostile.each do |text|
+        Cronitor::Filtering.scrub_text(text)
+        Cronitor.capture_message(text)
+        Cronitor.capture_exception(RuntimeError.new(text))
+      end
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(hostile.map(&:bytesize).min).to be >= 98_000
+      expect(captured_events.length).to eq(hostile.length * 2)
+      expect(elapsed).to be < 5.0
+    end
+  end
+
   describe 'sensitive keys in structured data' do
     def filtered_keys(keys)
       keys.select { |key| Cronitor::Filtering.sensitive_key?(key) }

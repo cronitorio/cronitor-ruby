@@ -190,7 +190,7 @@ module Cronitor
       def _capture_message(message, level: 'info', monitor: nil, series: nil, tags: nil, extra: nil,
                            fingerprint: nil, user: nil, contexts: nil, env: nil)
         event = base_event(level, monitor, series, tags, extra, fingerprint, user, contexts, env)
-        event['message'] = { 'formatted' => truncate(safe_str(message), MAX_MESSAGE_LENGTH) }
+        event['message'] = { 'formatted' => scrubbed_text(message, MAX_MESSAGE_LENGTH) }
         submit_event(event)
       rescue StandardError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture a message: #{e}")
@@ -562,7 +562,7 @@ module Cronitor
           type_name = exc.class.name || safe_str(exc.class)
           entry = {
             'type' => type_name,
-            'value' => truncate(safe_str(exc.message), MAX_VALUE_LENGTH),
+            'value' => scrubbed_text(exc.message, MAX_VALUE_LENGTH),
             'module' => type_module(type_name),
             'mechanism' => { 'type' => mechanism, 'handled' => handled }
           }
@@ -813,6 +813,16 @@ module Cronitor
 
       def truncate(value, length)
         value.length <= length ? value : value[0, length]
+      end
+
+      # The text of an exception or a message without the secrets that the log line scrubber removes.
+      # The scrubber reads a little past the limit, so it also removes a secret that starts before
+      # the limit and ends after it, and its cost does not grow with the size of the text.
+      def scrubbed_text(value, max_length)
+        text = safe_str(value)
+        bound = max_length + Breadcrumbs::SCRUB_MARGIN_BYTES
+        text = text[0, bound] if text.length > bound
+        truncate(Filtering.scrub_text(text), max_length)
       end
 
       def safe_str(value)

@@ -270,7 +270,18 @@ module Cronitor
           result = result.sub(ACTIVE_JOB_ARGS_RE, '')
           result = result.gsub(PARAMETERS_HASH_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
         end
-        result = result.gsub(URI_USERINFO_STRIP_RE) { "#{Regexp.last_match(1)}#{FILTERED}@" }
+        scrub_text(result)
+      rescue StandardError
+        text
+      end
+
+      # Removes secrets from free text: URL credentials, the values of sensitive keys and query
+      # parameters, and card numbers. It is used for log lines, exception values and message text. It
+      # does not remove e-mail or IP addresses.
+      def scrub_text(text)
+        return text unless text.is_a?(String) && !text.empty?
+
+        result = text.gsub(URI_USERINFO_STRIP_RE) { "#{Regexp.last_match(1)}#{FILTERED}@" }
         result = result.gsub(LocalVariables::QUERY_PARAM_RE) do |match|
           key = Regexp.last_match(2)
           val = Regexp.last_match(3)
