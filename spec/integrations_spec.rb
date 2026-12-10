@@ -98,7 +98,7 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(req['url']).to eq('https://shop.example.com/orders/42')
       expect(req['method']).to eq('POST')
       expect(req['query_string']).to eq('page=2&api_key=[Filtered]')
-      expect(req['data']).to eq('order_id' => 42, 'password' => '[Filtered]', 'card_number' => '[Filtered]')
+      expect(req).not_to have_key('data')
       expect(req['env']).to eq('SERVER_NAME' => 'shop.example.com', 'SERVER_PORT' => '443')
       expect(req).not_to have_key('cookies')
 
@@ -185,6 +185,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'fails closed on deep nesting beyond max depth for JSON, form, query string, and filter_and_truncate' do
+      Cronitor.send_default_pii = true
       deep = 22.times.reduce('password' => 'hunter2') { |acc, i| { "l#{i}" => acc } }
       app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise RuntimeError, 'deep boom' })
 
@@ -240,6 +241,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'captures exceptions with ingest_key only (no api_key) and filters/truncates args' do
+      Cronitor.send_default_pii = true
       expect do
         middleware.call(nil, job_payload, 'critical') { raise RuntimeError, 'stripe down' }
       end.to raise_error(RuntimeError, 'stripe down')
@@ -657,8 +659,8 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(event['exception']['values'].last['mechanism']).to eq('type' => 'active_job', 'handled' => false)
       expect(event['tags']).to include('cronitor.monitor' => 'invoice-job', 'job_id' => 'aj_1', 'queue' => 'default')
       expect(event['tags']['cronitor.series']).not_to be_nil
-      expect(event['contexts']['active_job']['arguments'].last).to include('[Filtered]')
-      expect(event['contexts']['active_job']['arguments'].last).not_to include('secret')
+      expect(event['contexts']['active_job']).not_to have_key('arguments')
+      expect(event['contexts']['active_job']['argument_types']).to eq(%w[TrueClass Hash(1)])
 
       disabled_job = Class.new(base_job_class) do
         def self.name
@@ -995,6 +997,114 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
+  describe 'job arguments and request bodies' do
+    let(:sidekiq_payload) do
+      { 'class' => 'MailWorker', 'queue' => 'default', 'jid' => 'jid_1',
+        'args' => ['ada@example.com', 7, { 'ssn' => '078-05-1120', 'plan' => 'pro' }, [1, 2, 3]] }
+    end
+    let(:job_class) do
+      Class.new do
+        def self.name
+          'MailJob'
+        end
+
+        attr_reader :arguments, :job_id, :queue_name
+
+        def initialize(*args)
+          @arguments = args
+          @job_id = 'aj_9'
+          @queue_name = 'mailers'
+        end
+
+        def perform(*); end
+
+        def perform_now
+          raise 'mail failed'
+        end
+      end
+    end
+
+    def sidekiq_context
+      middleware = Cronitor::Sidekiq::ServerMiddleware.new
+      expect { middleware.call(nil, sidekiq_payload, 'default') { raise 'smtp down' } }.to raise_error('smtp down')
+      captured_events.last['contexts']['sidekiq']
+    end
+
+    def active_job_context
+      Cronitor::ActiveJob.install!(job_class)
+      expect { job_class.new('ada@example.com', 7, { 'plan' => 'pro' }, nil).perform_now }.to raise_error('mail failed')
+      captured_events.last['contexts']['active_job']
+    end
+
+    def rack_request
+      app = Cronitor::Rack::CaptureExceptions.new(->(env) { raise "boom #{env['rack.input'].read.bytesize}" })
+      env = Rack::MockRequest.env_for('/signup', method: 'POST', 'CONTENT_TYPE' => 'application/json',
+                                                 input: JSON.generate(email: 'ada@example.com', password: 'pw'))
+      expect { app.call(env) }.to raise_error(RuntimeError, 'boom 43')
+      captured_events.last['request']
+    end
+
+    it 'sends only the types of Sidekiq job arguments by default' do
+      context = sidekiq_context
+
+      expect(context).not_to have_key('args')
+      expect(context['arg_types']).to eq(%w[String Integer Hash(2) Array(3)])
+      expect(JSON.generate(captured_events.last['contexts'])).not_to include('ada@example.com', '078-05-1120')
+    end
+
+    it 'sends filtered Sidekiq job arguments with send_default_pii' do
+      Cronitor.send_default_pii = true
+      context = sidekiq_context
+
+      expect(context).not_to have_key('arg_types')
+      expect(context['args']).to eq(['ada@example.com', 7, { 'ssn' => '[Filtered]', 'plan' => 'pro' }, [1, 2, 3]])
+    end
+
+    it 'sends only the types of ActiveJob arguments by default' do
+      context = active_job_context
+
+      expect(context).not_to have_key('arguments')
+      expect(context['argument_types']).to eq(%w[String Integer Hash(1) NilClass])
+      expect(JSON.generate(captured_events.last['contexts'])).not_to include('ada@example.com')
+    end
+
+    it 'sends filtered ActiveJob arguments with send_default_pii' do
+      Cronitor.send_default_pii = true
+      context = active_job_context
+
+      expect(context).not_to have_key('argument_types')
+      expect(context['arguments']).to eq(['"ada@example.com"', '7', { 'plan' => 'pro' }.inspect, 'nil'])
+    end
+
+    it 'sends only the types of the arguments of a job object in a Rails error context by default' do
+      job = job_class.new('ada@example.com', { 'plan' => 'pro' })
+      summary = Cronitor::Filtering.filter_context({ 'job' => job })['job']
+
+      expect(summary).to include('job_class' => 'MailJob', 'argument_types' => %w[String Hash(1)])
+      expect(summary).not_to have_key('arguments')
+    end
+
+    it 'does not send the request body by default' do
+      request = rack_request
+
+      expect(request).not_to have_key('data')
+      expect(request['headers']).to include('Content-Type' => 'application/json', 'Content-Length' => '43')
+    end
+
+    it 'sends the filtered request body with send_default_pii' do
+      Cronitor.send_default_pii = true
+
+      expect(rack_request['data']).to eq('email' => 'ada@example.com', 'password' => '[Filtered]')
+    end
+
+    it 'removes the hash of a Rails "Parameters:" log line by default' do
+      Logger.new(StringIO.new).info('  Parameters: {"email"=>"ada@example.com", "page"=>"2"}')
+      Cronitor.capture_message('probe')
+
+      expect(captured_events.last['breadcrumbs']['values'].last['message']).to eq('Parameters: [Filtered]')
+    end
+  end
+
   describe 'Logger breadcrumbs with send_default_pii' do
     let(:app_logger) { Logger.new(StringIO.new) }
 
@@ -1035,7 +1145,8 @@ RSpec.describe 'Cronitor framework integrations' do
         .to eq('Login attempt password: [Filtered] for user 5')
       expect(Cronitor::Filtering.scrub_log_message('Login attempt password: [Filtered] for user 5'))
         .to eq('Login attempt password: [Filtered] for user 5')
-      expect(Cronitor::Filtering.scrub_log_message('Parameters: {"password" => "[FILTERED]", "author" => "Jane"}'))
+      expect(Cronitor::Filtering.scrub_log_message('Parameters: {"password" => "[FILTERED]", "author" => "Jane"}',
+                                                   pii: true))
         .to eq('Parameters: {"password" => [Filtered], "author" => "Jane"}')
       expect(Cronitor::Filtering.scrub_log_message('upstream call Authorization: Bearer abc.def.ghi'))
         .to eq('upstream call Authorization: [Filtered]')

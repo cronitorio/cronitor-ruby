@@ -19,6 +19,7 @@ module Cronitor
     STARTED_IP_RE = /(\bStarted\s+[A-Z]+\s+"[^"]*"\s+for\s+)(\[?[0-9a-fA-F:.]+\]?)(?=\s|\z)/.freeze
     ACTIVE_JOB_ARGS_RE = /\s+with arguments:.*\z/m.freeze
     PARAMETERS_PREFIX_RE = /\bParameters:\s*/.freeze
+    PARAMETERS_HASH_RE = /(\bParameters:\s*)\{.*$/.freeze
     KV_KEY_PREFIX_RE =
       /(?:(["'])([A-Za-z0-9_.\-]+)\1(\s*(?:=>|:)\s*))|(?:(^|[\s{,(\[;<]):([A-Za-z_][A-Za-z0-9_]*)(\s*=>\s*))|(?:(^|[\s{,(\[;<])([A-Za-z_][A-Za-z0-9_]*)(\s*(?:=>|:(?![:\/])|=(?![=>]))\s*))/.freeze
     INSPECT_CLASS_NAME = '(?:[[:alpha:]_][[:alnum:]_]*(?:::[[:alpha:]_][[:alnum:]_]*)*|#<Class:0x[0-9a-f]+>)'
@@ -235,8 +236,8 @@ module Cronitor
       end
 
       # Removes secrets from a log line: URL credentials, values of sensitive keys and card numbers.
-      # When send_default_pii is false it also removes the client IP of a Rails "Started" line and the
-      # arguments of an ActiveJob line.
+      # When send_default_pii is false it also removes the client IP of a Rails "Started" line, the
+      # arguments of an ActiveJob line and the request parameters of a Rails "Parameters:" line.
       def scrub_log_message(text, pii: Cronitor.send_default_pii)
         return text unless text.is_a?(String) && !text.empty?
 
@@ -244,6 +245,7 @@ module Cronitor
         unless pii
           result = result.gsub(STARTED_IP_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
           result = result.sub(ACTIVE_JOB_ARGS_RE, '')
+          result = result.gsub(PARAMETERS_HASH_RE) { "#{Regexp.last_match(1)}#{FILTERED}" }
         end
         result = result.gsub(URI_USERINFO_STRIP_RE) { "#{Regexp.last_match(1)}#{FILTERED}@" }
         result = result.gsub(LocalVariables::QUERY_PARAM_RE) do |match|
@@ -260,6 +262,16 @@ module Cronitor
         LocalVariables.scrub_luhn_cards(result)
       rescue StandardError
         text
+      end
+
+      # The types of job arguments, for an event that must not carry the values: "String", "Integer",
+      # "Hash(2)" for a Hash with two keys, "Array(3)" for an Array with three items.
+      def argument_types(args, max_items: DEFAULT_MAX_ITEMS)
+        return [] unless args.is_a?(Array)
+
+        args.first(max_items).map { |arg| argument_type(arg) }
+      rescue StandardError
+        []
       end
 
       def parse_query(str)
@@ -391,14 +403,28 @@ module Cronitor
         summary['job_id'] = job_id unless job_id.nil?
         summary['queue'] = queue unless queue.nil?
         args = safe_read_attr(job, :arguments)
-        if args.is_a?(Array)
+        return summary.compact unless args.is_a?(Array)
+
+        if Cronitor.send_default_pii
           summary['arguments'] = args.first(DEFAULT_MAX_ITEMS).map do |arg|
             filter_and_truncate(arg, use_rails_filter: true, param_filter: param_filter)
           end
+        else
+          summary['argument_types'] = argument_types(args)
         end
         summary.compact
       rescue StandardError
         { 'job_class' => job.class.name }.compact
+      end
+
+      def argument_type(arg)
+        case arg
+        when Hash then "Hash(#{arg.size})"
+        when Array then "Array(#{arg.size})"
+        else safe_class_name(arg)
+        end
+      rescue StandardError
+        'Object'
       end
 
       def safe_read_attr(obj, name)

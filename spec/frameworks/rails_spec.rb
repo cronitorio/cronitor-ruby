@@ -28,6 +28,7 @@ class CronitorSpecRailsApp < Rails::Application
   config.consider_all_requests_local = false
   config.logger = Logger.new(IO::NULL)
   config.active_job.queue_adapter = :inline
+  config.action_controller.allow_forgery_protection = false
 end
 Rails.application.initialize!
 
@@ -67,7 +68,10 @@ Rails.application.routes.draw do
   get '/handled', to: 'cronitor_spec#handled'
   get '/broken_view', to: 'cronitor_spec#broken_view'
   get '/job', to: 'cronitor_spec#job'
+  post '/signup', to: 'cronitor_spec#explode'
 end
+
+CRONITOR_SPEC_SIGNUP_BODY = JSON.generate(email: 'ada@example.com', plan: 'pro')
 
 RSpec.describe "Rails integration against real Rails #{Rails.version}" do
   include FrameworkCaptureHelper
@@ -108,6 +112,22 @@ RSpec.describe "Rails integration against real Rails #{Rails.version}" do
     expect(events.length).to eq(1)
     expect(mechanisms).to eq(['active_job'])
     expect(events.first['transaction']).to eq('CronitorSpecJob')
+  end
+
+  it 'sends the types of the job arguments and not the values by default' do
+    request.get('/job')
+
+    expect(events.first['contexts']['active_job']).to include('argument_types' => ['String'])
+    expect(JSON.generate(events.first['contexts'])).not_to include('ada@example.com')
+  end
+
+  it 'sends no value of the request body by default' do
+    response = request.post('/signup', 'CONTENT_TYPE' => 'application/json', input: CRONITOR_SPEC_SIGNUP_BODY)
+    expect(response.status).to eq(500)
+
+    expect(events.length).to eq(1)
+    expect(events.first['request']).not_to have_key('data')
+    expect(JSON.generate(events.first)).not_to include('ada@example.com')
   end
 
   it 'sends exactly one event for an error raised while rendering a view' do

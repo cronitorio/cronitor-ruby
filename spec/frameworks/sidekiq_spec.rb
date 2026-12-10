@@ -100,6 +100,8 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
     event = event_from(body)
     expect(event['exception']['values'].last['mechanism']['type']).to eq('sidekiq')
     expect(event['transaction']).to eq('Sidekiq/CronitorSpecFailingWorker')
+    expect(event['contexts']['sidekiq']).to include('arg_types' => ['String'])
+    expect(JSON.generate(event['contexts'])).not_to include('ada@example.com')
   end
 
   it 'sends nothing with only an API key: no ping, no monitor, no event' do

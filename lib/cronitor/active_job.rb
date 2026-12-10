@@ -95,9 +95,14 @@ module Cronitor
         'provider_job_id' => safe_attr(job, :provider_job_id),
         'queue_name' => safe_attr(job, :queue_name),
         'executions' => safe_attr(job, :executions),
-        'enqueued_at' => safe_attr(job, :enqueued_at),
-        'arguments' => format_arguments(safe_attr(job, :arguments))
+        'enqueued_at' => safe_attr(job, :enqueued_at)
       }
+      arguments = safe_attr(job, :arguments)
+      if Cronitor.send_default_pii
+        ctx['arguments'] = format_arguments(arguments)
+      else
+        ctx['argument_types'] = Filtering.argument_types(arguments, max_items: MAX_ARGUMENTS)
+      end
       ctx.compact
     rescue StandardError
       {}

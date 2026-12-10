@@ -66,8 +66,10 @@ module Cronitor
         env_data = build_env(env)
         req['env'] = env_data unless env_data.empty?
 
-        body_data = read_body_data(env)
-        req['data'] = body_data unless body_data.nil?
+        if Cronitor.send_default_pii
+          body_data = read_body_data(env)
+          req['data'] = body_data unless body_data.nil?
+        end
 
         req
       rescue StandardError => e

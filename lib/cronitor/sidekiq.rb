@@ -301,7 +301,6 @@ module Cronitor
       def build_context(job_payload, queue)
         ctx = {
           'class' => job_payload['class'],
-          'args' => Filtering.filter_and_truncate(job_payload['args']),
           'jid' => job_payload['jid'],
           'queue' => queue || job_payload['queue'],
           'retry' => job_payload['retry'],
@@ -309,6 +308,11 @@ module Cronitor
           'created_at' => job_payload['created_at'],
           'enqueued_at' => job_payload['enqueued_at']
         }
+        if Cronitor.send_default_pii
+          ctx['args'] = Filtering.filter_and_truncate(job_payload['args'])
+        else
+          ctx['arg_types'] = Filtering.argument_types(job_payload['args'])
+        end
         ctx['wrapped'] = job_payload['wrapped'] if job_payload['wrapped']
         ctx['error_class'] = job_payload['error_class'] if job_payload['error_class']
         ctx.compact

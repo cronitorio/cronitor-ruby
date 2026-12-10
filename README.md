@@ -262,14 +262,24 @@ Cronitor.ingest_key = '<ingest_key>'
 use Cronitor::Rack::CaptureExceptions
 ```
 
-Each request runs in an isolated `Cronitor.with_scope` with `scope.request` (URL without query string, HTTP method, filtered query string, headers, `SERVER_NAME`/`SERVER_PORT`, and parsed form-urlencoded or JSON bodies under 10 KB — always rewound) and `scope.transaction` set to the request path. Unhandled exceptions — as well as exceptions stored in `env['rack.exception']` or `env['sinatra.error']` on 5xx responses — are captured with mechanism `rack` and re-raised.
+Each request runs in an isolated `Cronitor.with_scope` with `scope.request` (URL without query string, HTTP method, filtered query string, headers, and `SERVER_NAME`/`SERVER_PORT`) and `scope.transaction` set to the request path. Unhandled exceptions — as well as exceptions stored in `env['rack.exception']` or `env['sinatra.error']` on 5xx responses — are captured with mechanism `rack` and re-raised.
 
 By default `Cronitor.send_default_pii` is `false`:
 - Cookies, client IPs, `X-Forwarded-For` / `X-Real-IP` headers, and `user.ip_address` are omitted.
+- The request body is not read and not sent. The `Content-Type` and `Content-Length` headers are sent.
+- Job arguments are not sent. The event has the types of the arguments instead, for example `["String", "Integer", "Hash(2)"]` in `contexts['active_job']['argument_types']` or `contexts['sidekiq']['arg_types']`.
+- The request parameters in a Rails `Parameters: {...}` log line are replaced with `"[Filtered]"`.
+- The SDK sets no user data by itself. `Cronitor.set_user` sends what your code gives it.
 - `Cookie`, `Authorization`, and `Set-Cookie` header names are kept with values replaced by `"[Filtered]"`.
 - Credential-looking keys in query strings, request bodies, and headers (`password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `session`, `csrf`, `card`, `cvv`, etc.) are always replaced with `"[Filtered]"`.
 
-Set `Cronitor.send_default_pii = true` to include cookies and populate `user.ip_address` from `X-Forwarded-For` / `REMOTE_ADDR` when not already set on the scope.
+Set `Cronitor.send_default_pii = true` to include cookies, to populate `user.ip_address` from `X-Forwarded-For` / `REMOTE_ADDR` when not already set on the scope, and to send request bodies (parsed form-urlencoded or JSON bodies under 10 KB, always rewound) and job arguments. Values of credential-looking keys are replaced with `"[Filtered]"` in both.
+
+Data that is sent with both settings, because the SDK cannot know if it is personal:
+- The query string of the request. Only the values of credential-looking keys are replaced.
+- The SQL text of `sql.active_record` breadcrumbs in Rails. Bound values are not sent. A value that your code writes into the SQL string itself, for example `where("email = '#{email}'")`, is part of the text and is sent.
+- Local variables of the frame that raised (see [Local variables](#local-variables)). A job argument or a request parameter that the method holds in a local variable, for example the `email` parameter of `perform(email)`, is sent as the value of that local variable. Set `Cronitor.include_local_variables = false` to send no local variables.
+- The other lines of your log that become breadcrumbs. Set `Cronitor.breadcrumbs_logger = [:http]` to record no log lines.
 
 Log lines that become breadcrumbs are scrubbed with both settings: URL credentials, values of credential-looking keys, and card numbers are replaced with `"[Filtered]"`. With `send_default_pii = false` the SDK also removes the client IP of a Rails `Started ...` line and the arguments of an ActiveJob log line.
 
@@ -310,7 +320,7 @@ Cronitor.ingest_key = ENV['CRONITOR_INGEST_KEY']
 What the Railtie configures:
 - **Middleware**: wraps requests in `Cronitor.with_scope` after `ActionDispatch::RequestId` and intercepts rescued exceptions after `ActionDispatch::DebugExceptions` (also reading `env['action_dispatch.exception']`), capturing with mechanism `rails` and `transaction` set to `"Controller#action"`. An error raised while rendering a view gives one event, for the exception that `ActionView::Template::Error` wraps (for example `KeyError`), on every supported Rails version.
 - **4xx filtering**: `Cronitor::Railtie` appends `Cronitor::RAILS_DEFAULT_EXCLUDED_EXCEPTIONS` (`ActionController::RoutingError`, `ActiveRecord::RecordNotFound`, etc.) to `Cronitor.excluded_exceptions` unless it was assigned explicitly, and HTTP requests also skip exceptions whose `ActionDispatch::ExceptionWrapper.status_code_for_exception` (after unwrapping `ActionView::Template::Error`) is 4xx. Use `Cronitor.excluded_exceptions += [...]` or `.delete(...)` to customize without dropping the Rails defaults.
-- **Parameter filtering**: filters request query strings, request bodies, and ActiveJob arguments through `Rails.application.config.filter_parameters` (`ActiveSupport::ParameterFilter`) in addition to Cronitor's default denylist.
+- **Parameter filtering**: filters request query strings and, with `send_default_pii = true`, request bodies and ActiveJob arguments through `Rails.application.config.filter_parameters` (`ActiveSupport::ParameterFilter`) in addition to Cronitor's default denylist.
 - **Breadcrumbs**: subscribes to `ActiveSupport::Notifications` for `process_action.action_controller`, `sql.active_record` (SQL without binds, skipping `SCHEMA`), `perform.active_job`, and `render_template.action_view` (paths relative to `Rails.root`), capped by `Cronitor.max_breadcrumbs`.
 - **`Rails.error` subscriber (Rails 7.0+)**: enabled by default. Reports from `Rails.error.handle`, `Rails.error.record`, and `Rails.error.report` are captured with their `handled` flag, `severity` mapped to event `level`, and `context` attached as `contexts['rails.error']`. Cache-store noise (`*.active_support`) and exceptions already captured by middleware or ActiveJob are skipped. Set `Cronitor.rails_error_subscriber = false` to opt out.
 - **Defaults**: `Cronitor.project_root` defaults to `Rails.root.to_s` (unless explicitly set) and error event `environment` defaults to `Rails.env`. `Cronitor.logger` is left unchanged.
@@ -318,7 +328,7 @@ What the Railtie configures:
 ### ActiveJob
 
 In Rails, `Cronitor::Railtie` instruments `ActiveJob::Base` automatically for all jobs:
-- Every execution runs in `Cronitor.with_scope` with `transaction` set to the job class name, `contexts['active_job']` (`job_class`, `job_id`, `provider_job_id`, `queue_name`, `executions`, `enqueued_at`, and filtered/truncated `arguments`), and tags `job_id`, `queue`, and `provider_job_id`.
+- Every execution runs in `Cronitor.with_scope` with `transaction` set to the job class name, `contexts['active_job']` (`job_class`, `job_id`, `provider_job_id`, `queue_name`, `executions`, `enqueued_at`, and `argument_types`, or filtered/truncated `arguments` with `send_default_pii = true`), and tags `job_id`, `queue`, and `provider_job_id`.
 - Exceptions escaping `perform` are captured with mechanism `active_job` and re-raised. When a job runs on the Sidekiq adapter and `Cronitor::Sidekiq` is active, ActiveJob skips duplicate capture so only one event is sent.
 
 To also send Cronitor job monitoring pings (`run` / `complete` / `fail`) and link error events with `cronitor.monitor` and `cronitor.series` tags, include the `Cronitor::ActiveJob` concern (replacing the standalone `cronitor_activejob` gem):
@@ -346,7 +356,7 @@ When `Rake` is loaded (in Rails via `rake_tasks` or standalone via `require 'cro
 Sidekiq monitoring and error capture are built into `cronitor` as `Cronitor::Sidekiq` (supporting Sidekiq 6.5 through 8.x):
 
 - **Auto-registration**: when `Sidekiq` is loaded (before `cronitor`, via Rails, or via `require 'cronitor/sidekiq'`), `Cronitor::Sidekiq::ServerMiddleware` is registered automatically in `Sidekiq.configure_server`. The middleware that is registered this way does nothing until `Cronitor.ingest_key` is set: with only `Cronitor.api_key` it sends no pings and creates no monitors, as in cronitor 6.0.0. Set `Cronitor::Sidekiq.auto_enable = false` to opt out, or add the middleware manually (Sidekiq deduplicates by class).
-- **Error capture**: independent of job monitoring. Whenever `Cronitor.ingest_key` is set, every failed job attempt is captured in an isolated `Cronitor.with_scope` with mechanism `sidekiq`, `transaction` `"Sidekiq/<Class>"` (using the wrapped ActiveJob class name when present), `contexts['sidekiq']` (with filtered/truncated `args`), and tags `jid` and `queue` — even if `Cronitor.api_key` is unset or `cronitor_disabled: true`.
+- **Error capture**: independent of job monitoring. Whenever `Cronitor.ingest_key` is set, every failed job attempt is captured in an isolated `Cronitor.with_scope` with mechanism `sidekiq`, `transaction` `"Sidekiq/<Class>"` (using the wrapped ActiveJob class name when present), `contexts['sidekiq']` (with `arg_types`, or filtered/truncated `args` with `send_default_pii = true`), and tags `jid` and `queue` — even if `Cronitor.api_key` is unset or `cronitor_disabled: true`.
 - **Job monitoring**: `run`, `complete`, and `fail` telemetry pings are sent using `sidekiq_options` (`cronitor_key`, `cronitor_disabled`, `cronitor_enabled`) and `Cronitor.auto_discover_sidekiq`, when `Cronitor.api_key` is set and one of these is true:
   - `Cronitor.ingest_key` is set. Every worker class is then monitored (Cronitor creates a monitor for each class) unless you set `Cronitor.auto_discover_sidekiq = false` or `cronitor_disabled: true`.
   - Your application adds the middleware itself (see below). This needs no ingest key.
