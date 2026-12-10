@@ -29,20 +29,27 @@ module Cronitor
     EMBEDDED_DEFAULT_INSPECT_RE = /#<(#{INSPECT_CLASS_NAME}):0x[0-9a-f]+\s@[^<>]*(?:<(?!#)[^<>]*>[^<>]*)*>/.freeze
     VALUE_DELIM_RE = /[\s,})\]>&;#]/.freeze
     BYTE_SCAN_ENCODINGS = [Encoding::UTF_8, Encoding::US_ASCII, Encoding::BINARY].freeze
+    MAX_CACHED_KEYS = 10_000
+    MAX_CACHED_KEY_LENGTH = 100
+
+    @sensitive_keys = {}
+    @sensitive_text_keys = {}
 
     class << self
+      # The Rack middleware asks this for every header and query parameter of every request, and an
+      # application has a small set of such names. The answer is kept per key.
       def sensitive_key?(key, free_text: false)
         return false if key.nil?
 
         str = key.to_s
-        return true if LocalVariables::SENSITIVE_SUBSTRING_RE.match?(str)
-        return true if !free_text && LocalVariables.sensitive_name?(key)
+        return sensitive_key_uncached?(str, free_text) if str.length > MAX_CACHED_KEY_LENGTH
 
-        normalized = str.tr('- .', '___')
-        if /[A-Z]/.match?(normalized)
-          normalized = normalized.gsub(/([a-z\d])([A-Z])/, '\1_\2').gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2')
-        end
-        (free_text ? SENSITIVE_SEGMENT_RE : STRUCTURED_KEY_RE).match?(normalized)
+        cache = free_text ? @sensitive_text_keys : @sensitive_keys
+        cached = cache[str]
+        return cached unless cached.nil?
+
+        cache.clear if cache.size >= MAX_CACHED_KEYS
+        cache[str] = sensitive_key_uncached?(str, free_text)
       rescue StandardError
         false
       end
@@ -307,6 +314,17 @@ module Cronitor
       end
 
       private
+
+      def sensitive_key_uncached?(str, free_text)
+        return true if LocalVariables::SENSITIVE_SUBSTRING_RE.match?(str)
+        return true if !free_text && LocalVariables.sensitive_name?(str)
+
+        normalized = str.tr('- .', '___')
+        if /[A-Z]/.match?(normalized)
+          normalized = normalized.gsub(/([a-z\d])([A-Z])/, '\1_\2').gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2')
+        end
+        (free_text ? SENSITIVE_SEGMENT_RE : STRUCTURED_KEY_RE).match?(normalized)
+      end
 
       def filter_context_value(value, use_rails_filter: true, depth: 0, seen: nil, param_filter: nil)
         return FILTERED if depth >= MAX_DEPTH

@@ -1211,6 +1211,21 @@ RSpec.describe 'Cronitor framework integrations' do
         .to eq('post' => { 'author' => 'Ada', 'pinned' => true, 'cards' => [1, 2] })
     end
 
+    it 'checks the patterns one time for each key' do
+      expect(Cronitor::LocalVariables).to receive(:sensitive_name?).with('X-Spec-Trace-Id').once.and_call_original
+      expect(Cronitor::LocalVariables).to receive(:sensitive_name?).with('X-Spec-Pin').once.and_call_original
+
+      answers = Array.new(3) { %w[X-Spec-Trace-Id X-Spec-Pin].map { |key| Cronitor::Filtering.sensitive_key?(key) } }
+
+      expect(answers).to eq([[false, true]] * 3)
+    end
+
+    it 'keeps separate answers for keys in structured data and keys in text' do
+      expect(Cronitor::Filtering.sensitive_key?('pass')).to be(true)
+      expect(Cronitor::Filtering.sensitive_key?('pass', free_text: true)).to be(false)
+      expect(Cronitor::Filtering.sensitive_key?('pass')).to be(true)
+    end
+
     it 'still filters keys that have a sensitive word as a complete segment' do
       sensitive = %w[auth user_auth authToken pin pinCode user-pin card card_cvv cardNumber cvv cvv2 cvc ssn user.ssn iban
                      jwt dsn pwd pass user_pass otp totp salt password_salt crypt certificate password api_key
