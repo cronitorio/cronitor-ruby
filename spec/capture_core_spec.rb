@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'open3'
+require 'rbconfig'
 require 'stringio'
 require 'tmpdir'
 
@@ -263,6 +265,85 @@ RSpec.describe 'Cronitor core error capture' do
       expect(captured_events.length).to eq(1)
       expect(captured_events.first['transaction']).to eq('orders#show')
       expect(captured_events.first['tags']).to include('kept' => 'yes')
+    end
+  end
+
+  describe 'values that overflow the stack' do
+    let(:overflowing) do
+      Class.new do
+        def to_s
+          raise SystemStackError, 'stack level too deep'
+        end
+
+        def inspect
+          raise SystemStackError, 'stack level too deep'
+        end
+      end.new
+    end
+
+    it 'sends the event with a placeholder for an extra, context or user value' do
+      bad = overflowing
+
+      event_id = nil
+      expect do
+        event_id = Cronitor.capture_message('deep extra', extra: { deep: bad, kept: 'yes' },
+                                                          contexts: { order: { deep: bad } }, user: { id: bad })
+      end.not_to raise_error
+
+      expect(event_id).to be_a(String)
+      payload = JSON.parse(Cronitor::Ingest.event_bytes(captured_events.first))
+      expect(payload['extra']).to include('kept' => 'yes')
+      expect(payload['extra']['deep']).to start_with('<unrepresentable')
+      expect(payload['contexts']['order']['deep']).to start_with('<unrepresentable')
+      expect(payload['user']['id']).to start_with('<unrepresentable')
+    end
+
+    it 'does not raise from a capture call for a tag, fingerprint or message' do
+      bad = overflowing
+
+      expect do
+        Cronitor.capture_message('deep tag', tags: { deep: bad, kept: 'yes' }, fingerprint: [bad])
+        Cronitor.capture_message(bad)
+        Cronitor.capture_exception(RuntimeError.new('deep tag'), tags: { deep: bad })
+      end.not_to raise_error
+
+      expect(captured_events.length).to eq(3)
+      expect(captured_events.first['tags']).to include('kept' => 'yes')
+      expect(captured_events.first['tags']['deep']).to start_with('<unrepresentable')
+    end
+
+    it 'does not raise from add_breadcrumb' do
+      bad = overflowing
+
+      expect do
+        Cronitor.add_breadcrumb(bad)
+        Cronitor.add_breadcrumb('charge', data: { deep: bad })
+        Cronitor.add_breadcrumb('kept')
+        Cronitor.capture_message('after the breadcrumbs')
+      end.not_to raise_error
+
+      expect(captured_events.first['breadcrumbs']['values'].map { |crumb| crumb['message'] }).to include('kept')
+    end
+
+    it 'does not raise for an array nested 20,000 deep in extra' do
+      script = <<~RUBY
+        require 'cronitor'
+        Cronitor.logger = nil
+        Cronitor.ingest_key = '#{'0' * 32}'
+        sent = []
+        transport = Object.new
+        transport.define_singleton_method(:submit_event) { |event| sent << Cronitor::Ingest.event_bytes(event); true }
+        transport.define_singleton_method(:flush) { |timeout: 2.0| true }
+        Cronitor::Ingest.set_transport(transport)
+        deep = []
+        20_000.times { deep = [deep] }
+        id = Cronitor.capture_message('deep extra', extra: { deep: deep })
+        print [id.class, sent.length, sent.first.to_s.include?('unrepresentable Array')].inspect
+      RUBY
+      out, status = Open3.capture2e(RbConfig.ruby, '-I', File.expand_path('../lib', __dir__), '-e', script)
+
+      expect(status).to be_success, out
+      expect(out).to eq('[String, 1, true]')
     end
   end
 

@@ -390,7 +390,7 @@ module Cronitor
       crumb['data'] = sanitize_breadcrumb_data(data) if data.is_a?(Hash)
 
       @breadcrumbs.push(crumb)
-    rescue StandardError => e
+    rescue StandardError, SystemStackError => e
       scope_change_failed(e)
     end
 
@@ -536,7 +536,7 @@ module Cronitor
       else
         truncate_bytes(value.to_s, MAX_BREADCRUMB_DATA_VALUE_BYTES)
       end
-    rescue StandardError
+    rescue StandardError, SystemStackError
       '<unrepresentable>'
     end
 

@@ -205,9 +205,10 @@ module Cronitor
         str.to_s.b.encode('UTF-8', 'BINARY', invalid: :replace, undef: :replace, replace: '?')
       end
 
+      # inspect of a very deep Array or Hash raises SystemStackError, which is not a StandardError.
       def safe_inspect(value)
         value.is_a?(Symbol) ? value.to_s : value.inspect
-      rescue StandardError
+      rescue StandardError, SystemStackError
         "<unrepresentable #{value.class.name}>"
       end
 

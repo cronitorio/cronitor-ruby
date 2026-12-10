@@ -174,7 +174,7 @@ module Cronitor
         event_id = submit_event(event)
         mark_captured(exc) if event_id
         event_id
-      rescue StandardError => e
+      rescue StandardError, SystemStackError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture an exception: #{e}")
         nil
       end
@@ -184,7 +184,7 @@ module Cronitor
         event = base_event(level, monitor, series, tags, extra, fingerprint, user, contexts, env)
         event['message'] = { 'formatted' => truncate(safe_str(message), MAX_MESSAGE_LENGTH) }
         submit_event(event)
-      rescue StandardError => e
+      rescue StandardError, SystemStackError => e
         Cronitor.log_internal(:warn, "Cronitor could not capture a message: #{e}")
         nil
       end
@@ -791,10 +791,10 @@ module Cronitor
         return value if value.is_a?(String)
 
         value.to_s
-      rescue StandardError
+      rescue StandardError, SystemStackError
         begin
           value.inspect
-        rescue StandardError
+        rescue StandardError, SystemStackError
           "<unrepresentable #{value.class.name}>"
         end
       end
