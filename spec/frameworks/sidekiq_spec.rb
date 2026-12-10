@@ -56,9 +56,9 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
     JSON.parse(envelope.lines[2])
   end
 
-  # Starts a Sidekiq server with the given Cronitor settings, runs one job that succeeds and one job
-  # that fails, and returns the requests that the sink received.
-  def run_jobs(settings)
+  # Starts a Sidekiq server with the given Cronitor settings, runs the jobs (by default one job that
+  # succeeds and one job that fails), and returns the requests that the sink received.
+  def run_jobs(settings, jobs = [['CronitorSpecOkWorker', []], ['CronitorSpecFailingWorker', ['ada@example.com']]])
     thread = serve(sink, received)
     env = {
       'CRONITOR_INGEST_KEY' => nil,
@@ -73,12 +73,11 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
       booted = wait_for(60) { log.include?('CRONITOR_SPEC middleware=') }
       expect(booted).to be(true), "sidekiq did not boot:\n#{log}"
 
-      Sidekiq::Client.push('class' => 'CronitorSpecOkWorker', 'args' => [], 'queue' => 'cronitor_spec',
-                           'retry' => false)
-      Sidekiq::Client.push('class' => 'CronitorSpecFailingWorker', 'args' => ['ada@example.com'],
-                           'queue' => 'cronitor_spec', 'retry' => false)
+      jobs.each do |worker_class, args|
+        Sidekiq::Client.push('class' => worker_class, 'args' => args, 'queue' => 'cronitor_spec', 'retry' => false)
+      end
 
-      done = wait_for(30) { log.scan('CRONITOR_SPEC performed').length == 2 }
+      done = wait_for(30) { log.scan('CRONITOR_SPEC performed').length == jobs.length }
       expect(done).to be(true), "the jobs did not run:\n#{log}"
       sleep 2 # a ping, an event or a duplicate would arrive right after the job
     ensure
@@ -102,6 +101,31 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
     expect(event['transaction']).to eq('Sidekiq/CronitorSpecFailingWorker')
     expect(event['contexts']['sidekiq']).to include('arg_types' => ['String'])
     expect(JSON.generate(event['contexts'])).not_to include('ada@example.com')
+  end
+
+  it 'sends a message captured in a job that succeeds with the data and the scope of that job only' do
+    requests = run_jobs({ 'CRONITOR_INGEST_KEY' => '0123456789abcdef0123456789abcdef' },
+                        [['CronitorSpecNoticeWorker', ['ada@example.com', true]],
+                         ['CronitorSpecNoticeWorker', ['ada@example.com', false]]])
+
+    expect(requests.map(&:first)).to all(start_with('POST /e')), log
+    events = requests.map { |_line, body| event_from(body) }
+    expect(events.map { |e| e['message']['formatted'] }).to contain_exactly('stock is low', 'stock is back'), log
+    quiet, tagged = events.sort_by { |e| e['message']['formatted'] }
+
+    expect(tagged['level']).to eq('warning')
+    expect(tagged).not_to have_key('exception')
+    expect(JSON.generate(tagged)).not_to include('mechanism', 'ada@example.com')
+    expect(tagged['transaction']).to eq('Sidekiq/CronitorSpecNoticeWorker')
+    expect(tagged['contexts']['sidekiq']).to include('class' => 'CronitorSpecNoticeWorker', 'queue' => 'cronitor_spec',
+                                                     'arg_types' => %w[String TrueClass])
+    expect(tagged['tags']).to include('plan' => 'pro', 'queue' => 'cronitor_spec',
+                                      'jid' => tagged['contexts']['sidekiq']['jid'])
+    expect(tagged['breadcrumbs']['values'].map { |crumb| crumb['message'] }).to include('cart loaded')
+
+    expect(quiet['tags']['jid']).not_to eq(tagged['tags']['jid'])
+    expect(quiet['tags']).not_to have_key('plan')
+    expect(JSON.generate(quiet)).not_to include('cart loaded', 'ada@example.com')
   end
 
   it 'sends nothing with only an API key: no ping, no monitor, no event' do

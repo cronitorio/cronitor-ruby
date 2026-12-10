@@ -37,3 +37,19 @@ class CronitorSpecOkWorker
     $stdout.flush
   end
 end
+
+# Captures a message and succeeds. With `tagged` it first writes a tag and a breadcrumb to the scope.
+class CronitorSpecNoticeWorker
+  include Sidekiq::Worker
+  sidekiq_options retry: false, queue: 'cronitor_spec'
+
+  def perform(_email, tagged)
+    if tagged
+      Cronitor.set_tag('plan', 'pro')
+      Cronitor.add_breadcrumb('cart loaded', category: 'shop')
+    end
+    Cronitor.capture_message(tagged ? 'stock is low' : 'stock is back', level: 'warning')
+    $stdout.puts 'CRONITOR_SPEC performed CronitorSpecNoticeWorker'
+    $stdout.flush
+  end
+end
