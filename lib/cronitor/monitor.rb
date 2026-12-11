@@ -5,7 +5,7 @@ module Cronitor
     attr_reader :key, :api_key, :api_version, :env
 
     PING_RETRY_THRESHOLD = 3
-    MONITOR_API_URL = 'https://cronitor.io/api/monitors'
+    MONITOR_API_URL = 'https://monitor.io/api/monitors'
 
     module Formats
       ALL = [
@@ -147,21 +147,22 @@ module Cronitor
 
     def ping(params = {})
       retry_count = params[:retry_count] || 0
-      if api_key.nil?
-        Cronitor.log_internal(:error, 'No API key detected. Set Cronitor.api_key or initialize Monitor with an api_key:')
+      if ping_key.nil?
+        Cronitor.log_internal(
+          :error,
+          'No API key or ingest key detected. Set Cronitor.api_key or Cronitor.ingest_key, ' \
+          'or initialize Monitor with an api_key:'
+        )
         return false
       end
-      if Ingest.base_url.nil?
-        Cronitor.log_internal(:error, 'Invalid Cronitor.ingest_url. Expected a URL such as https://cronitor.link.')
+      base_url = Ingest.base_url
+      if base_url.nil?
+        Cronitor.log_internal(:error, "Invalid Cronitor.ingest_url. Expected a URL such as #{DEFAULT_INGEST_URL}.")
         return false
       end
 
       begin
-        ping_url = ping_api_url
-        ping_url = fallback_ping_api_url if retry_count > Monitor::PING_RETRY_THRESHOLD
-        response = Ingest.bounded_request(
-          :get,
-          ping_url,
+        options = {
           query: clean_params(params),
           timeout: Cronitor.ingest_timeout,
           headers: Cronitor::Monitor::Headers::JSON,
@@ -174,7 +175,10 @@ module Cronitor
             out.join('&')
           end
           # query_string_normalizer for metrics. instead of metric[]=foo:1 we want metric=foo:1
-        )
+        }
+        # Net::HTTP sends a GET a second time when the connection drops or times out before a response.
+        options[:max_retries] = 0 if Hosts.several?(base_url)
+        response = Hosts.walk(base_url) { |host| Ingest.bounded_request(:get, ping_api_url(host), options) }
 
         if response.code != 200
           Cronitor.log_internal(:error, "Cronitor Telemetry Error: #{response.code}")
@@ -184,7 +188,7 @@ module Cronitor
       rescue StandardError => e
         # rescue instances of StandardError i.e. Timeout::Error, SocketError, etc
         Cronitor.log_internal(:error, "Cronitor Telemetry Error: #{e}")
-        return false if retry_count >= Monitor::PING_RETRY_THRESHOLD
+        return false if retry_count >= Monitor::PING_RETRY_THRESHOLD || Hosts.exhausted?(base_url, e)
 
         # apply a backoff before sending the next ping
         sleep(retry_count * 1.5 * rand)
@@ -255,10 +259,16 @@ module Cronitor
       pause(0)
     end
 
-    def ping_api_url
-      "#{Ingest.base_url}/p/#{api_key}/#{key}"
+    # The key in the ping URL: the API key, or the ingest key when there is no API key. nil with neither.
+    def ping_key
+      [api_key, Cronitor.ingest_key].map { |value| value.to_s.strip }.find { |value| !value.empty? }
     end
 
+    def ping_api_url(base_url = Ingest.base_url)
+      "#{base_url}/p/#{ping_key}/#{key}"
+    end
+
+    # @deprecated The SDK does not call this. The hosts that pings go to are in Cronitor::Hosts.
     def fallback_ping_api_url
       "https://cronitor.io/p/#{api_key}/#{key}"
     end

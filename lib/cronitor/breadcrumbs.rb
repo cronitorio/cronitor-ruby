@@ -17,7 +17,7 @@ module Cronitor
       ::Logger::FATAL => 'fatal'
     }.freeze
 
-    CRONITOR_DOMAINS = %w[cronitor.io cronitor.link].freeze
+    CRONITOR_DOMAINS = %w[cronitor.io cronitor.link monitor.io].freeze
 
     # The scrubber reads this many bytes past the breadcrumb message limit. It then also removes a
     # secret that starts before the limit and ends after it.

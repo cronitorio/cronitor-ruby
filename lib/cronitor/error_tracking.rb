@@ -2,7 +2,7 @@
 
 module Cronitor
   module ErrorTrackingAPI
-    API_BASE_URL = 'https://cronitor.io'
+    API_BASE_URL = 'https://monitor.io'
     MAX_PAGE_SIZE = 200
 
     class << self

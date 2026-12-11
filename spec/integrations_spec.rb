@@ -240,19 +240,20 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(defined?(::Sidekiq::Cronitor)).to be_nil
     end
 
-    it 'captures exceptions with ingest_key only (no api_key) and filters/truncates args' do
+    it 'captures exceptions and sends pings with ingest_key only (no api_key), and filters/truncates args' do
       Cronitor.send_default_pii = true
+      ping_states = []
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_states << params[:state] }
       expect do
         middleware.call(nil, job_payload, 'critical') { raise RuntimeError, 'stripe down' }
       end.to raise_error(RuntimeError, 'stripe down')
 
+      expect(ping_states).to eq(%w[run fail])
       expect(captured_events.length).to eq(1)
       event = captured_events.first
       expect(event['transaction']).to eq('Sidekiq/BillingWorker')
       expect(event['exception']['values'].last['mechanism']).to eq('type' => 'sidekiq', 'handled' => false)
-      expect(event['tags']).to include('jid' => 'jid_123456', 'queue' => 'critical')
-      expect(event['tags']).not_to have_key('cronitor.monitor')
-      expect(event['tags']).not_to have_key('cronitor.series')
+      expect(event['tags']).to include('jid' => 'jid_123456', 'queue' => 'critical', 'cronitor.monitor' => 'BillingWorker')
 
       ctx = event['contexts']['sidekiq']
       expect(ctx['class']).to eq('BillingWorker')
@@ -786,6 +787,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'skips duplicate capture when running inside Cronitor::Sidekiq' do
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
       Cronitor::ActiveJob.install!(base_job_class)
 
       plain_job = Class.new(base_job_class) do
@@ -1172,6 +1174,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     def sidekiq_context
+      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
       middleware = Cronitor::Sidekiq::ServerMiddleware.new
       expect { middleware.call(nil, sidekiq_payload, 'default') { raise 'smtp down' } }.to raise_error('smtp down')
       captured_events.last['contexts']['sidekiq']

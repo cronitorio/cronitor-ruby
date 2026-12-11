@@ -355,7 +355,7 @@ module Cronitor
       end
 
       def should_ping?(job_payload)
-        !cronitor(job_payload).api_key.nil? && !cronitor_disabled?(job_payload)
+        !cronitor(job_payload).ping_key.nil? && !cronitor_disabled?(job_payload)
       end
     end
   end
