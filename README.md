@@ -606,7 +606,7 @@ Cronitor.ingest_timeout = 10 # defaults to 5 can also be set with ENV['CRONITOR_
 
 `Cronitor.ingest_key` alone sends error events and job pings: `Cronitor.job`, `Cronitor::Monitor#ping`, `Cronitor::ActiveJob` and the Sidekiq middleware send their pings with the ingest key when no API key is set, and with `Cronitor.api_key` when it is set. Syncing monitors (`Cronitor::Monitor.put`, `Cronitor.apply_config`, the Sidekiq schedule sync) and every call to the REST API need `Cronitor.api_key`.
 
-Pings and error events go to `https://ingest.monitor.io`. When a host gives no HTTP response (DNS failure, refused connection, TLS failure or timeout), the same request goes to the next host at once: `https://cronitor.link`, then `https://monitor.io`. With an EU ingest URL the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and no US host is used. A host that answers after another one failed is tried first for the next 5 minutes. Any other `Cronitor.ingest_url` (a proxy, a different scheme or port) is the only host that is tried.
+Pings and error events go to `https://ingest.monitor.io`. When a host gives no HTTP response (DNS failure, refused connection, TLS failure or timeout), the same request goes to the next host at once: `https://cronitor.link`, then `https://monitor.io`. With an EU ingest URL the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and no US host is used. A fallback host that answers with a 2xx or 3xx status after another host gave no response is tried first for the next 5 minutes, until it fails to respond or answers with another status. Any other `Cronitor.ingest_url` (a proxy, a different scheme or port) is the only host that is tried.
 
 ## Upgrading from 6.1
 

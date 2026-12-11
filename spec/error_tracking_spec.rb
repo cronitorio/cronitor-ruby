@@ -251,6 +251,29 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(second).to have_been_requested.twice
     end
 
+    it 'does not remember a fallback host that answers a ping with 500' do
+      first = stub_ping('https://ingest.monitor.io').to_raise(SocketError).then.to_return(status: 200)
+      second = stub_ping('https://cronitor.link').to_return(status: 500)
+
+      expect(ping).to be(false)
+      expect(ping).to be(true)
+
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.once
+    end
+
+    it 'clears a remembered fallback host when it answers with 4xx or 5xx' do
+      first = stub_ping('https://ingest.monitor.io').to_raise(SocketError).then.to_return(status: 200)
+      second = stub_ping('https://cronitor.link').to_return(status: 200).then.to_return(status: 500)
+
+      expect(ping).to be(true)
+      expect(ping).to be(false)
+      expect(ping).to be(true)
+
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.twice
+    end
+
     %w[https://eu.ingest.monitor.io https://eu.cronitor.link].each do |ingest_url|
       it "sends pings to the EU hosts only when the ingest URL is #{ingest_url}" do
         Cronitor.ingest_url = ingest_url
@@ -296,6 +319,34 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(Cronitor.flush(timeout: 2.0)).to be(true)
 
       expect([first, second, third]).to all(have_been_requested.once)
+    end
+
+    it 'does not remember a fallback host that answers an error event with 500' do
+      Cronitor.ingest_key = test_ingest_key
+      first = stub_request(:post, 'https://ingest.monitor.io/e').to_raise(SocketError).then.to_return(status: 200)
+      second = stub_request(:post, 'https://cronitor.link/e').to_return(status: 500)
+
+      2.times do
+        Cronitor.capture_message('fallback returned 500')
+        expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      end
+
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.once
+    end
+
+    it 'starts the next error event at a fallback host that answered with 2xx' do
+      Cronitor.ingest_key = test_ingest_key
+      first = stub_request(:post, 'https://ingest.monitor.io/e').to_raise(SocketError)
+      second = stub_request(:post, 'https://cronitor.link/e').to_return(status: 200)
+
+      2.times do
+        Cronitor.capture_message('primary is down')
+        expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      end
+
+      expect(first).to have_been_requested.once
+      expect(second).to have_been_requested.twice
     end
   end
 

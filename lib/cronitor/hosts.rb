@@ -31,18 +31,25 @@ module Cronitor
       # next host, and the error of the last host is raised when no host answers. Any other
       # error ends the walk and is raised.
       #
-      # A host that answers after another one failed is remembered for REMEMBER_SECONDS: a walk
-      # tries it first and then the rest of the list in order. An answer from the first host of
-      # the list after the remembered host failed ends that early.
+      # A fallback host that answers with a 2xx or 3xx status after an earlier host gave no
+      # response is remembered for REMEMBER_SECONDS: later walks try it first and then the rest
+      # of the list in order. If the remembered host fails to respond or answers with another
+      # status, it is cleared and later walks start at the first host of the list again.
       def walk(base)
         all = list(base)
         start = remembered
-        hosts = all.include?(start) ? [start] + (all - [start]) : all
+        used_remembered = all.include?(start)
+        hosts = used_remembered ? [start] + (all - [start]) : all
         hosts.each_with_index do |host, index|
           response = yield(host)
-          remember(host == all.first ? nil : host) if index.positive?
+          if index.positive? && host != all.first && ok_response?(response)
+            remember(host)
+          elsif used_remembered && index.zero? && !ok_response?(response)
+            forget(start)
+          end
           return response
         rescue *NO_RESPONSE_ERRORS
+          forget(start) if used_remembered && index.zero?
           raise if host == hosts.last
         end
       end
@@ -59,6 +66,11 @@ module Cronitor
 
       private
 
+      def ok_response?(response)
+        code = response.respond_to?(:code) ? response.code : nil
+        code.is_a?(Integer) && code.between?(200, 399)
+      end
+
       def remembered
         @lock.synchronize do
           host, at = @answered
@@ -68,6 +80,10 @@ module Cronitor
 
       def remember(host)
         @lock.synchronize { @answered = host && [host, now] }
+      end
+
+      def forget(host)
+        @lock.synchronize { @answered = nil if @answered&.first == host }
       end
 
       def now
