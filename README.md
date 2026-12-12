@@ -70,13 +70,13 @@ monitor.ping(state: 'complete', metrics: {count: 1000, error_count: 17, queue_de
 
 Cronitor captures exceptions and messages natively and sends them from a background thread, so your application is not blocked or interrupted by the network: requests time out after `Cronitor.ingest_timeout` (5 seconds by default), a failed send is logged as a warning once and then not again until a send succeeds (a rejected ingest key is logged once, as an error), and capture methods never raise into your code.
 
-Configure `Cronitor.ingest_key`, or set the `CRONITOR_INGEST_KEY` environment variable, using the ingest key from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`. `Cronitor.ingest_url` is optional and defaults to `https://cronitor.link`; it is the host for both telemetry pings and error events (EU accounts use `https://eu.cronitor.link`). Envelopes are posted to `/e`, and redirects are not followed:
+Configure `Cronitor.ingest_key`, or set the `CRONITOR_INGEST_KEY` environment variable, using the ingest key from an Error App created in the Cronitor dashboard or via `Cronitor::ErrorApp.create`. `Cronitor.ingest_url` is optional and defaults to `https://ingest.monitor.io`; it is the host for both telemetry pings and error events. EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same). See [Keys and hosts](#keys-and-hosts). Envelopes are posted to `/e`, and redirects are not followed:
 
 ```ruby
 require 'cronitor'
 
 Cronitor.ingest_key = '<ingest_key>'                  # or CRONITOR_INGEST_KEY
-# Cronitor.ingest_url = 'https://eu.cronitor.link'    # optional, or CRONITOR_INGEST_URL
+# Cronitor.ingest_url = 'https://eu.ingest.monitor.io' # optional, or CRONITOR_INGEST_URL
 Cronitor.environment = 'production'                   # optional, or CRONITOR_ENVIRONMENT
 Cronitor.release = '5.4.0'                            # optional, or CRONITOR_RELEASE
 # Cronitor.project_root = Dir.pwd                     # optional; marks in-app frames and relative paths
@@ -377,7 +377,7 @@ Sidekiq monitoring and error capture are built into `cronitor` as `Cronitor::Sid
 
 - **Auto-registration**: when `Sidekiq` is loaded (before `cronitor`, via Rails, or via `require 'cronitor/sidekiq'`), `Cronitor::Sidekiq::ServerMiddleware` is registered automatically in `Sidekiq.configure_server`. Set `Cronitor::Sidekiq.auto_enable = false` before Sidekiq starts to keep the middleware out of the chain (then there are no pings and no error events from Sidekiq jobs), or add the middleware manually (Sidekiq deduplicates by class).
 - **Error capture**: independent of job monitoring. Whenever `Cronitor.ingest_key` is set, every failed job attempt is captured in an isolated `Cronitor.with_scope` with mechanism `sidekiq`, `transaction` `"Sidekiq/<Class>"` (using the wrapped ActiveJob class name when present), `contexts['sidekiq']` (with `arg_types`, or filtered/truncated `args` with `send_default_pii = true`), and tags `jid` and `queue` — even if `Cronitor.api_key` is unset or `cronitor_disabled: true`.
-- **Job monitoring**: when `Cronitor.api_key` is set, the middleware sends `run`, `complete`, and `fail` telemetry pings for every job of every worker class, and Cronitor creates a monitor for each worker class. This needs no ingest key and no setup. To stop it:
+- **Job monitoring**: when `Cronitor.api_key` or `Cronitor.ingest_key` is set, the middleware sends `run`, `complete`, and `fail` telemetry pings for every job of every worker class, and Cronitor creates a monitor for each worker class. This needs no setup. To stop it:
   - Set `Cronitor.auto_discover_sidekiq = false` (or `CRONITOR_AUTO_DISCOVER_SIDEKIQ=false`). No worker class is then monitored, unless it has `sidekiq_options cronitor_enabled: true`.
   - Or set `sidekiq_options cronitor_disabled: true` in a worker class to leave out that class only.
 
@@ -579,8 +579,8 @@ Cronitor.api_key = 'apiKey123'
 Cronitor.api_version = '2020-10-01'
 Cronitor.environment = 'cluster_1_prod'
 Cronitor.ingest_key = '<ingest_key>' # or ENV['CRONITOR_INGEST_KEY']
-# host for telemetry pings and error events, defaults to https://cronitor.link, or ENV['CRONITOR_INGEST_URL']
-Cronitor.ingest_url = 'https://eu.cronitor.link'
+# host for telemetry pings and error events, defaults to https://ingest.monitor.io, or ENV['CRONITOR_INGEST_URL']
+Cronitor.ingest_url = 'https://eu.ingest.monitor.io' # EU accounts; https://eu.cronitor.link is treated the same
 Cronitor.release = '5.4.0' # or ENV['CRONITOR_RELEASE']
 Cronitor.capture_exceptions = true # default true; disables all automatic capture (Cronitor.job and at_exit) when false
 Cronitor.project_root = Dir.pwd # default Dir.pwd; used for in_app frames and relative filenames
@@ -601,6 +601,18 @@ Cronitor.logger = nil # defaults to Logger.new($stdout)
 # seconds allowed for telemetry pings and error events
 Cronitor.ingest_timeout = 10 # defaults to 5 can also be set with ENV['CRONITOR_INGEST_TIMEOUT']
 ```
+
+### Keys and hosts
+
+`Cronitor.ingest_key` alone sends error events and job pings: `Cronitor.job`, `Cronitor::Monitor#ping`, `Cronitor::ActiveJob` and the Sidekiq middleware send their pings with the ingest key when no API key is set, and with `Cronitor.api_key` when it is set. Syncing monitors (`Cronitor::Monitor.put`, `Cronitor.apply_config`, the Sidekiq schedule sync) and every call to the REST API need `Cronitor.api_key`.
+
+Pings and error events go to `https://ingest.monitor.io`. When a host gives no HTTP response (DNS failure, refused connection, TLS failure or timeout), the same request goes to the next host at once: `https://cronitor.link`, then `https://monitor.io`. With an EU ingest URL the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and no US host is used. A fallback host that answers with a 2xx or 3xx status after another host gave no response is tried first for the next 5 minutes, until it fails to respond or answers with another status. Any other `Cronitor.ingest_url` (a proxy, a different scheme or port) is the only host that is tried.
+
+## Upgrading from 6.1
+
+- **The default ingest host is `https://ingest.monitor.io`.** It serves the same routes as `https://cronitor.link`, and a request that it does not answer goes to `https://cronitor.link` (see [Keys and hosts](#keys-and-hosts)). `Cronitor.ingest_url = 'https://cronitor.link'` and `'https://eu.cronitor.link'` keep working and use the same host order as the new names. If you allow outbound requests by host name, add `ingest.monitor.io` or `eu.ingest.monitor.io`.
+- **The REST API is called at `https://monitor.io/api`.** Monitor sync, `cronitor.yaml` and the `Cronitor::ErrorApp` and `Cronitor::ErrorGroup` calls go there, where they went to `https://cronitor.io/api`, with the same paths and the same API key. These calls have no fallback host. If you allow outbound requests by host name, add `monitor.io`.
+- **An ingest key alone sends job pings.** With `Cronitor.ingest_key` set and no `Cronitor.api_key`, `Cronitor.job`, `Cronitor::Monitor#ping`, jobs that include `Cronitor::ActiveJob` and the Sidekiq middleware send pings; before, they sent none. In Sidekiq, every worker class then becomes a monitor. To opt out, see [Sidekiq](#sidekiq).
 
 ## Upgrading to 6.1
 

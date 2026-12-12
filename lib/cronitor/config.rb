@@ -8,7 +8,7 @@ module Cronitor
     TYPE_ERROR = 'error'
   ].freeze
   YAML_KEYS = MONITOR_TYPES.map { |t| "#{t}s" }.freeze
-  DEFAULT_INGEST_URL = 'https://cronitor.link'
+  DEFAULT_INGEST_URL = 'https://ingest.monitor.io'
   DEFAULT_TIMEOUT = 10
   DEFAULT_INGEST_TIMEOUT = 5
   DEFAULT_MAX_BREADCRUMBS = 100
@@ -44,7 +44,7 @@ module Cronitor
   REMOVED_ENV_VARS = {
     'CRONITOR_TELEMETRY_DOMAIN' =>
       'Set Cronitor.ingest_url or CRONITOR_INGEST_URL to the host for pings and error events ' \
-      '(EU: https://eu.cronitor.link).',
+      '(EU: https://eu.ingest.monitor.io).',
     'CRONITOR_PING_TIMEOUT' =>
       'Set Cronitor.ingest_timeout or CRONITOR_INGEST_TIMEOUT to the seconds allowed for a ping or an error event.'
   }.freeze

@@ -90,13 +90,14 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
     Array.new(received.size) { received.pop }
   end
 
-  it 'registers the server middleware by itself and sends exactly one event per failed job' do
+  it 'registers the middleware by itself, and with only an ingest key pings and sends one event per failed job' do
     requests = run_jobs('CRONITOR_INGEST_KEY' => '0123456789abcdef0123456789abcdef')
 
     expect(log).to match(/CRONITOR_SPEC middleware=.*Cronitor::Sidekiq::ServerMiddleware/)
-    expect(requests.length).to eq(1), log
-    request_line, body = requests.first
-    expect(request_line).to start_with('POST /e')
+    expect(ping_names(requests, '0123456789abcdef0123456789abcdef').compact).to match_array(all_pings), log
+    posts = requests.select { |line, _body| line.start_with?('POST /e') }
+    expect(posts.length).to eq(1), log
+    _request_line, body = posts.first
     event = event_from(body)
     expect(event['exception']['values'].last['mechanism']['type']).to eq('sidekiq')
     expect(event['transaction']).to eq('Sidekiq/CronitorSpecFailingWorker')
@@ -109,8 +110,7 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
                         [['CronitorSpecNoticeWorker', ['ada@example.com', true]],
                          ['CronitorSpecNoticeWorker', ['ada@example.com', false]]])
 
-    expect(requests.map(&:first)).to all(start_with('POST /e')), log
-    events = requests.map { |_line, body| event_from(body) }
+    events = requests.select { |line, _body| line.start_with?('POST /e') }.map { |_line, body| event_from(body) }
     expect(events.map { |e| e['message']['formatted'] }).to contain_exactly('stock is low', 'stock is back'), log
     quiet, tagged = events.sort_by { |e| e['message']['formatted'] }
 
@@ -129,8 +129,8 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
     expect(JSON.generate(quiet)).not_to include('cart loaded', 'ada@example.com')
   end
 
-  def ping_names(requests)
-    requests.map(&:first).map { |line| line[%r{/p/fake_api_key_spec/(\w+\?state=\w+)}, 1] }
+  def ping_names(requests, key = 'fake_api_key_spec')
+    requests.map(&:first).map { |line| line[%r{/p/#{key}/(\w+\?state=\w+)}, 1] }
   end
 
   def all_pings

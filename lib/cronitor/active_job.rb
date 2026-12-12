@@ -228,8 +228,7 @@ module Cronitor
     end
 
     def should_ping?
-      api_key = Cronitor.api_key
-      !api_key.nil? && !api_key.to_s.strip.empty? && !self.class.cronitor_disabled?
+      !self.class.cronitor_disabled? && !Monitor.new(self.class.cronitor_job_key).ping_key.nil?
     end
   end
 end

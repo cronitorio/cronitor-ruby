@@ -9,7 +9,7 @@ require 'rbconfig'
 
 RSpec.describe 'Cronitor Error Tracking' do
   let(:test_ingest_key) { 'ing_test123' }
-  let(:envelope_url) { 'https://cronitor.link/e' }
+  let(:envelope_url) { 'https://ingest.monitor.io/e' }
   let(:test_api_key) { 'rest_api_key_123' }
 
   around do |example|
@@ -29,7 +29,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     previous_transport = Cronitor::Ingest.set_transport(Cronitor::Ingest::Transport.new)
     Cronitor.logger = Logger.new(StringIO.new)
     Cronitor.ingest_key = nil
-    Cronitor.ingest_url = 'https://cronitor.link'
+    Cronitor.ingest_url = 'https://ingest.monitor.io'
     Cronitor.release = nil
     Cronitor.environment = nil
     Cronitor.capture_exceptions = true
@@ -88,8 +88,8 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(status).to be_success, out
       warnings = out.lines.grep(/CRONITOR_TELEMETRY_DOMAIN/)
       expect(warnings.length).to eq(1)
-      expect(warnings.first).to include('WARN', 'CRONITOR_INGEST_URL', 'https://eu.cronitor.link')
-      expect(out.lines.last(2)).to eq(["https://cronitor.link/p/a/k\n"] * 2)
+      expect(warnings.first).to include('WARN', 'CRONITOR_INGEST_URL', 'https://eu.ingest.monitor.io')
+      expect(out.lines.last(2)).to eq(["https://ingest.monitor.io/p/a/k\n"] * 2)
     end
   end
 
@@ -111,7 +111,7 @@ RSpec.describe 'Cronitor Error Tracking' do
         )
       )
       expect(HTTParty).to receive(:get)
-        .with('https://cronitor.link/p/key/nightly-import', hash_including(timeout: 2.5))
+        .with('https://ingest.monitor.io/p/key/nightly-import', hash_including(timeout: 2.5))
         .and_return(instance_double(HTTParty::Response, code: 200))
 
       Cronitor::Monitor.new('nightly-import', api_key: 'key').ping
@@ -164,7 +164,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       [nil, '', '  '].each do |empty|
         Cronitor.ingest_url = empty
         expect(Cronitor::Monitor.new('nightly-import', api_key: 'key').ping_api_url).to eq(
-          'https://cronitor.link/p/key/nightly-import'
+          'https://ingest.monitor.io/p/key/nightly-import'
         )
       end
     end
@@ -182,7 +182,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
     it 'posts to /e on the default host' do
       expect(Cronitor::Ingest.credentials_from_key('ing_abc123')).to eq(
-        ['ing_abc123', 'https://cronitor.link/e', 'https://ing_abc123@cronitor.link/1']
+        ['ing_abc123', 'https://ingest.monitor.io/e', 'https://ing_abc123@ingest.monitor.io/1']
       )
     end
 
@@ -196,6 +196,157 @@ RSpec.describe 'Cronitor Error Tracking' do
       [nil, '', '   ', 123].each do |bad|
         expect(Cronitor::Ingest.credentials_from_key(bad)).to be_nil
       end
+    end
+  end
+
+  describe 'ingest hosts' do
+    let(:monitor) { Cronitor::Monitor.new('nightly-import') }
+
+    after { Cronitor::Hosts.instance_variable_set(:@answered, nil) }
+
+    def stub_ping(host, key = test_api_key)
+      stub_request(:get, "#{host}/p/#{key}/nightly-import")
+        .with(query: hash_including('state' => 'run', 'metric' => 'count:1'))
+    end
+
+    def ping(target = monitor)
+      target.ping(state: 'run', metrics: { count: 1 })
+    end
+
+    it 'pings with the ingest key when there is no API key, and with the API key when both are set' do
+      Cronitor.ingest_key = ' ing_Key123 '
+      with_api_key = stub_ping('https://ingest.monitor.io').to_return(status: 200)
+      with_ingest_key = stub_ping('https://ingest.monitor.io', 'ing_Key123').to_return(status: 200)
+
+      expect(ping).to be(true)
+      expect(with_api_key).to have_been_requested.once
+      expect(with_ingest_key).not_to have_been_requested
+
+      Cronitor.api_key = nil
+      expect(ping(Cronitor::Monitor.new('nightly-import'))).to be(true)
+      expect(with_ingest_key).to have_been_requested.once
+    end
+
+    it 'sends a ping to the next host when a host does not answer, and stops at an HTTP response' do
+      first = stub_ping('https://ingest.monitor.io').to_return(status: 500).then.to_raise(SocketError)
+      second = stub_ping('https://cronitor.link').to_timeout
+      third = stub_ping('https://monitor.io').to_return(status: 200)
+
+      expect(ping).to be(false)
+      expect(second).not_to have_been_requested
+
+      expect(ping).to be(true)
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.once
+      expect(third).to have_been_requested.once
+    end
+
+    it 'starts the next ping at the host that answered, then tries the other hosts' do
+      first = stub_ping('https://ingest.monitor.io').to_raise(SocketError).then.to_return(status: 200)
+      second = stub_ping('https://cronitor.link').to_return(status: 200).then.to_raise(SocketError)
+
+      2.times { expect(ping).to be(true) }
+
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.twice
+    end
+
+    it 'does not remember a fallback host that answers a ping with 500' do
+      first = stub_ping('https://ingest.monitor.io').to_raise(SocketError).then.to_return(status: 200)
+      second = stub_ping('https://cronitor.link').to_return(status: 500)
+
+      expect(ping).to be(false)
+      expect(ping).to be(true)
+
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.once
+    end
+
+    it 'clears a remembered fallback host when it answers with 4xx or 5xx' do
+      first = stub_ping('https://ingest.monitor.io').to_raise(SocketError).then.to_return(status: 200)
+      second = stub_ping('https://cronitor.link').to_return(status: 200).then.to_return(status: 500)
+
+      expect(ping).to be(true)
+      expect(ping).to be(false)
+      expect(ping).to be(true)
+
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.twice
+    end
+
+    %w[https://eu.ingest.monitor.io https://eu.cronitor.link].each do |ingest_url|
+      it "sends pings to the EU hosts only when the ingest URL is #{ingest_url}" do
+        Cronitor.ingest_url = ingest_url
+        first = stub_ping('https://eu.ingest.monitor.io').to_raise(Errno::ECONNREFUSED)
+        second = stub_ping('https://eu.cronitor.link').to_raise(Errno::ECONNREFUSED)
+
+        expect(ping).to be(false)
+
+        expect(first).to have_been_requested.once
+        expect(second).to have_been_requested.once
+        expect(WebMock).not_to have_requested(:any, %r{//(ingest\.monitor\.io|cronitor\.link|monitor\.io)/})
+      end
+    end
+
+    it 'turns off the HTTP client retry of a ping when there are other hosts, and keeps it for a custom host' do
+      ok = instance_double(HTTParty::Response, code: 200)
+      expect(HTTParty).to receive(:get).with(/ingest\.monitor\.io/, hash_including(max_retries: 0)).and_return(ok)
+      expect(HTTParty).to receive(:get).with(/ping\.example\.com/, hash_excluding(:max_retries)).and_return(ok)
+
+      ping
+      Cronitor.ingest_url = 'https://ping.example.com'
+      ping
+    end
+
+    it 'sends pings to a custom ingest URL only' do
+      Cronitor.ingest_url = 'https://ping.example.com'
+      custom = stub_ping('https://ping.example.com').to_raise(SocketError)
+      allow(monitor).to receive(:sleep)
+
+      expect(ping).to be(false)
+
+      expect(custom).to have_been_requested.times(4)
+      expect(WebMock).not_to have_requested(:any, /monitor\.io|cronitor/)
+    end
+
+    it 'sends an error event through the same hosts as a ping' do
+      Cronitor.ingest_key = test_ingest_key
+      first = stub_request(:post, 'https://ingest.monitor.io/e').to_raise(SocketError)
+      second = stub_request(:post, 'https://cronitor.link/e').to_timeout
+      third = stub_request(:post, 'https://monitor.io/e').to_return(status: 200)
+
+      Cronitor.capture_message('two hosts are down')
+      expect(Cronitor.flush(timeout: 2.0)).to be(true)
+
+      expect([first, second, third]).to all(have_been_requested.once)
+    end
+
+    it 'does not remember a fallback host that answers an error event with 500' do
+      Cronitor.ingest_key = test_ingest_key
+      first = stub_request(:post, 'https://ingest.monitor.io/e').to_raise(SocketError).then.to_return(status: 200)
+      second = stub_request(:post, 'https://cronitor.link/e').to_return(status: 500)
+
+      2.times do
+        Cronitor.capture_message('fallback returned 500')
+        expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      end
+
+      expect(first).to have_been_requested.twice
+      expect(second).to have_been_requested.once
+    end
+
+    it 'starts the next error event at a fallback host that answered with 2xx' do
+      Cronitor.ingest_key = test_ingest_key
+      first = stub_request(:post, 'https://ingest.monitor.io/e').to_raise(SocketError)
+      second = stub_request(:post, 'https://cronitor.link/e').to_return(status: 200)
+
+      2.times do
+        Cronitor.capture_message('primary is down')
+        expect(Cronitor.flush(timeout: 2.0)).to be(true)
+      end
+
+      expect(first).to have_been_requested.once
+      expect(second).to have_been_requested.twice
     end
   end
 
@@ -227,7 +378,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
       decoded = decode_envelope(captured_req.body)
       expect(decoded[:headers]['event_id']).to eq(event_id)
-      expect(decoded[:headers]['dsn']).to eq('https://ing_test123@cronitor.link/1')
+      expect(decoded[:headers]['dsn']).to eq('https://ing_test123@ingest.monitor.io/1')
       expect(decoded[:headers]['sdk']).to eq('name' => 'cronitor-ruby', 'version' => Cronitor::VERSION)
       expect(decoded[:item_headers]['type']).to eq('event')
       expect(decoded[:item_headers]['content_type']).to eq('application/json')
@@ -284,6 +435,7 @@ RSpec.describe 'Cronitor Error Tracking' do
         .to_return(status: 200, body: '{}').then
         .to_return(status: 500).then
         .to_raise(Errno::ECONNREFUSED)
+      stub_request(:post, %r{\Ahttps://(cronitor\.link|monitor\.io)/e\z}).to_raise(Errno::ECONNREFUSED)
 
       5.times { Cronitor.capture_message('failing') }
       expect(Cronitor.flush(timeout: 2.0)).to be(true)
@@ -742,7 +894,7 @@ RSpec.describe 'Cronitor Error Tracking' do
 
   describe 'ErrorApp and ErrorGroup REST resources' do
     it 'creates, lists, updates, rotates key, and deletes an ErrorApp' do
-      stub_request(:post, 'https://cronitor.io/api/error-apps')
+      stub_request(:post, 'https://monitor.io/api/error-apps')
         .with(
           basic_auth: [test_api_key, ''],
           body: { name: 'Billing API' }.to_json
@@ -756,7 +908,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(app.key).to eq('app_123')
       expect(app.ingest_key).to eq('ing_1')
 
-      stub_request(:patch, 'https://cronitor.io/api/error-apps/app_123')
+      stub_request(:patch, 'https://monitor.io/api/error-apps/app_123')
         .with(body: { name: 'Payments API' }.to_json)
         .to_return(
           status: 200,
@@ -766,7 +918,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       app.update(name: 'Payments API')
       expect(app.name).to eq('Payments API')
 
-      stub_request(:post, 'https://cronitor.io/api/error-apps/app_123/rotate-key')
+      stub_request(:post, 'https://monitor.io/api/error-apps/app_123/rotate-key')
         .to_return(
           status: 200,
           body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_2', ingest_url: 'https://cronitor.link' }.to_json
@@ -776,24 +928,24 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(rotated).to equal(app)
       expect(app.ingest_key).to eq('ing_2')
 
-      stub_request(:delete, 'https://cronitor.io/api/error-apps/app_123')
+      stub_request(:delete, 'https://monitor.io/api/error-apps/app_123')
         .to_return(status: 204, body: '')
 
       expect(app.delete).to be(true)
     end
 
     it 'auto-paginates ErrorApp.list and guards against non-positive page_size' do
-      stub_request(:get, 'https://cronitor.io/api/error-apps')
+      stub_request(:get, 'https://monitor.io/api/error-apps')
         .with(query: { page: '1', pageSize: '2' })
         .to_return(status: 200, body: { error_apps: [{ key: 'app_1' }, { key: 'app_2' }] }.to_json)
-      stub_request(:get, 'https://cronitor.io/api/error-apps')
+      stub_request(:get, 'https://monitor.io/api/error-apps')
         .with(query: { page: '2', pageSize: '2' })
         .to_return(status: 200, body: { error_apps: [{ key: 'app_3' }] }.to_json)
 
       apps = Cronitor::ErrorApp.list(page: 1, page_size: 2, auto_paginate: true)
       expect(apps.map(&:key)).to eq(%w[app_1 app_2 app_3])
 
-      zero_stub = stub_request(:get, 'https://cronitor.io/api/error-apps')
+      zero_stub = stub_request(:get, 'https://monitor.io/api/error-apps')
                   .with(query: { page: '1', pageSize: '50' })
                   .to_return(status: 200, body: { apps: Array.new(50) { |i| { key: "app_#{i}" } } }.to_json)
 
@@ -809,7 +961,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(Cronitor::ErrorTrackingAPI.normalize_page_size(0.5)).to eq(50)
       expect(Cronitor::ErrorTrackingAPI.normalize_page_size(Float::INFINITY)).to eq(50)
 
-      app_stub = stub_request(:get, 'https://cronitor.io/api/error-apps')
+      app_stub = stub_request(:get, 'https://monitor.io/api/error-apps')
                  .with(query: { page: '1', pageSize: '50' })
                  .to_return(status: 200, body: { apps: Array.new(50) { |i| { key: "app_#{i}" } } }.to_json)
 
@@ -817,7 +969,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(apps.length).to eq(50)
       expect(app_stub).to have_been_requested.once
 
-      group_stub = stub_request(:get, 'https://cronitor.io/api/errors')
+      group_stub = stub_request(:get, 'https://monitor.io/api/errors')
                    .with(query: { 'page' => '1', 'pageSize' => '50' })
                    .to_return(status: 200, body: { errors: Array.new(50) { |i| { key: "err_#{i}" } } }.to_json)
 
@@ -834,22 +986,22 @@ RSpec.describe 'Cronitor Error Tracking' do
         rows = (first...[first + size, 250].min).map { |i| { key: "row_#{i}" } }
         { status: 200, body: { page: query['page'].to_i, page_size: size, total_count: 250, data: rows }.to_json }
       end
-      stub_request(:get, 'https://cronitor.io/api/error-apps').with(query: hash_including({})).to_return(clamped_page)
-      stub_request(:get, 'https://cronitor.io/api/errors').with(query: hash_including({})).to_return(clamped_page)
+      stub_request(:get, 'https://monitor.io/api/error-apps').with(query: hash_including({})).to_return(clamped_page)
+      stub_request(:get, 'https://monitor.io/api/errors').with(query: hash_including({})).to_return(clamped_page)
 
       expect(Cronitor::ErrorApp.list(page_size: 500, auto_paginate: true).length).to eq(250)
       expect(Cronitor::ErrorGroup.list(page_size: 500, auto_paginate: true).length).to eq(250)
     end
 
     it 'raises ErrorAppNotFound on 404' do
-      stub_request(:get, 'https://cronitor.io/api/error-apps/missing')
+      stub_request(:get, 'https://monitor.io/api/error-apps/missing')
         .to_return(status: 404, body: 'Not Found')
 
       expect { Cronitor::ErrorApp.new('missing').data }.to raise_error(Cronitor::ErrorAppNotFound)
     end
 
     it 'lists, fetches, updates ErrorGroups and retrieves events' do
-      stub_request(:get, 'https://cronitor.io/api/errors')
+      stub_request(:get, 'https://monitor.io/api/errors')
         .with(
           query: {
             'app' => 'app_123',
@@ -877,7 +1029,7 @@ RSpec.describe 'Cronitor Error Tracking' do
       expect(groups.length).to eq(1)
       expect(groups.first.key).to eq('err_1')
 
-      stub_request(:patch, 'https://cronitor.io/api/errors/err_1')
+      stub_request(:patch, 'https://monitor.io/api/errors/err_1')
         .with(body: { status: 'resolved', env: 'production' }.to_json)
         .to_return(status: 200, body: { key: 'err_1', status: 'resolved' }.to_json)
 
@@ -885,14 +1037,14 @@ RSpec.describe 'Cronitor Error Tracking' do
       group.update(status: 'resolved', env: 'production')
       expect(group.data[:status]).to eq('resolved')
 
-      stub_request(:get, 'https://cronitor.io/api/errors/err_1/events')
+      stub_request(:get, 'https://monitor.io/api/errors/err_1/events')
         .with(query: { 'limit' => '10', 'env' => 'production' })
         .to_return(status: 200, body: { data: [{ event_id: 'evt_1' }] }.to_json)
 
       events = group.events(env: 'production', limit: 10)
       expect(events['data'].first['event_id']).to eq('evt_1')
 
-      stub_request(:get, 'https://cronitor.io/api/errors/err_1/events/evt_1')
+      stub_request(:get, 'https://monitor.io/api/errors/err_1/events/evt_1')
         .to_return(status: 200, body: { event_id: 'evt_1', level: 'error' }.to_json)
 
       event = group.event('evt_1')
@@ -900,7 +1052,7 @@ RSpec.describe 'Cronitor Error Tracking' do
     end
 
     it 'raises ErrorGroupNotFound on 404' do
-      stub_request(:get, 'https://cronitor.io/api/errors/missing')
+      stub_request(:get, 'https://monitor.io/api/errors/missing')
         .to_return(status: 404, body: 'Not Found')
 
       expect { Cronitor::ErrorGroup.new('missing').data }.to raise_error(Cronitor::ErrorGroupNotFound)
@@ -969,7 +1121,7 @@ RSpec.describe 'Cronitor Error Tracking' do
         assertions: ['error.new = 0'],
         notify: ['devops-alerts-slack']
       }
-      stub_request(:put, 'https://cronitor.io/api/monitors')
+      stub_request(:put, 'https://monitor.io/api/monitors')
         .with(body: { monitors: [error_monitor], rollback: false }.to_json)
         .to_return(status: 200, body: { monitors: [error_monitor] }.to_json)
 

@@ -243,7 +243,7 @@ RSpec.describe Cronitor do
     end
 
     context "when a custom ingest URL is set" do
-      after { Cronitor.ingest_url = 'https://cronitor.link' }
+      after { Cronitor.ingest_url = 'https://ingest.monitor.io' }
 
       it "uses the custom host in the ping request" do
         Cronitor.ingest_url = 'ping.com'
@@ -299,7 +299,7 @@ RSpec.describe Cronitor do
 
       it 'should fetch YAML configuration from API' do
         expect(HTTParty).to receive(:get).with(
-          'https://cronitor.io/api/monitors.yaml',
+          'https://monitor.io/api/monitors.yaml',
           hash_including(
             basic_auth: { username: FAKE_API_KEY, password: '' },
             headers: hash_including('Content-Type': 'application/yaml'),
@@ -314,7 +314,7 @@ RSpec.describe Cronitor do
       it 'should use custom API key when provided' do
         custom_api_key = 'custom_key'
         expect(HTTParty).to receive(:get).with(
-          'https://cronitor.io/api/monitors.yaml',
+          'https://monitor.io/api/monitors.yaml',
           hash_including(
             basic_auth: { username: custom_api_key, password: '' }
           )
@@ -326,7 +326,7 @@ RSpec.describe Cronitor do
       it 'should use custom API version when provided' do
         api_version = '2023-01-01'
         expect(HTTParty).to receive(:get).with(
-          'https://cronitor.io/api/monitors.yaml',
+          'https://monitor.io/api/monitors.yaml',
           hash_including(
             headers: hash_including(:'Cronitor-Version' => api_version)
           )
@@ -359,7 +359,7 @@ RSpec.describe Cronitor do
 
     context '#data' do
       it 'should fetch the monitor with cronitor api key' do
-        expect(HTTParty).to receive(:get).with("https://cronitor.io/api/monitors", hash_including(basic_auth: {username: Cronitor.api_key, password: ''})).and_return(
+        expect(HTTParty).to receive(:get).with("https://monitor.io/api/monitors", hash_including(basic_auth: {username: Cronitor.api_key, password: ''})).and_return(
           instance_double(HTTParty::Response, code: 200, body: MONITOR.to_json)
         )
         Cronitor::Monitor.new('test-job').data
@@ -368,7 +368,7 @@ RSpec.describe Cronitor do
       context 'when monitor api key is provided' do
         it 'should fetch the monitor with monitor api key' do
           api_key = 'monitor_api_key'
-          expect(HTTParty).to receive(:get).with("https://cronitor.io/api/monitors", hash_including(basic_auth: {username: api_key, password: ''})).and_return(
+          expect(HTTParty).to receive(:get).with("https://monitor.io/api/monitors", hash_including(basic_auth: {username: api_key, password: ''})).and_return(
             instance_double(HTTParty::Response, code: 200, body: MONITOR.to_json)
           )
           Cronitor::Monitor.new('test-job', api_key: api_key).data
