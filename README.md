@@ -15,6 +15,7 @@ In this guide:
 - [Integrations](#integrations)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading to 6.2](#upgrading-to-62)
 - [Upgrading to 6.1](#upgrading-to-61)
 - [Upgrading to 6.0](#upgrading-to-60)
 - [Contributing](#contributing)
@@ -608,7 +609,7 @@ Cronitor.ingest_timeout = 10 # defaults to 5 can also be set with ENV['CRONITOR_
 
 Pings and error events go to `https://ingest.monitor.io`. When a host gives no HTTP response (DNS failure, refused connection, TLS failure or timeout), the same request goes to the next host at once: `https://cronitor.link`, then `https://monitor.io`. With an EU ingest URL the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and no US host is used. A fallback host that answers with a 2xx or 3xx status after another host gave no response is tried first for the next 5 minutes, until it fails to respond or answers with another status. Any other `Cronitor.ingest_url` (a proxy, a different scheme or port) is the only host that is tried.
 
-## Upgrading from 6.1
+## Upgrading to 6.2
 
 - **The default ingest host is `https://ingest.monitor.io`.** It serves the same routes as `https://cronitor.link`, and a request that it does not answer goes to `https://cronitor.link` (see [Keys and hosts](#keys-and-hosts)). `Cronitor.ingest_url = 'https://cronitor.link'` and `'https://eu.cronitor.link'` keep working and use the same host order as the new names. If you allow outbound requests by host name, add `ingest.monitor.io` or `eu.ingest.monitor.io`.
 - **The REST API is called at `https://monitor.io/api`.** Monitor sync, `cronitor.yaml` and the `Cronitor::ErrorApp` and `Cronitor::ErrorGroup` calls go there, where they went to `https://cronitor.io/api`, with the same paths and the same API key. These calls have no fallback host. If you allow outbound requests by host name, add `monitor.io`.
