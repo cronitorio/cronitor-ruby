@@ -288,7 +288,7 @@ RSpec.describe 'Monitorio core error capture' do
       event_id = nil
       expect do
         event_id = Monitorio.capture_message('deep extra', extra: { deep: bad, kept: 'yes' },
-                                                          contexts: { order: { deep: bad } }, user: { id: bad })
+                                                           contexts: { order: { deep: bad } }, user: { id: bad })
       end.not_to raise_error
 
       expect(event_id).to be_a(String)

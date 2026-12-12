@@ -1814,11 +1814,11 @@ RSpec.describe 'Monitorio framework integrations' do
 
     it 'keeps the keys that the SDK sets itself and values of other types' do
       Monitorio.add_breadcrumb(nil, type: 'http', category: 'net.http',
-                                   data: { method: 'GET', url: 'https://api.example.test/v1', status_code: 200 })
+                                    data: { method: 'GET', url: 'https://api.example.test/v1', status_code: 200 })
       started = Time.at(0).utc
 
       Monitorio.capture_message('kept', tags: { queue: 'default', code: 'E42' },
-                                       extra: { started: started, count: 3, ratio: 0.5, list: [1, 'two', nil], on: true })
+                                        extra: { started: started, count: 3, ratio: 0.5, list: [1, 'two', nil], on: true })
 
       event = captured_events.first
       expect(event['tags']).to include('queue' => 'default', 'code' => 'E42')
@@ -1941,7 +1941,7 @@ RSpec.describe 'Monitorio framework integrations' do
       expect(Monitorio::Filtering.scrub_log_message('Login attempt password: [Filtered] for user 5'))
         .to eq('Login attempt password: [Filtered] for user 5')
       expect(Monitorio::Filtering.scrub_log_message('Parameters: {"password" => "[FILTERED]", "author" => "Jane"}',
-                                                   pii: true))
+                                                    pii: true))
         .to eq('Parameters: {"password" => [Filtered], "author" => "Jane"}')
       expect(Monitorio::Filtering.scrub_log_message('upstream call Authorization: Bearer abc.def.ghi'))
         .to eq('upstream call Authorization: [Filtered]')

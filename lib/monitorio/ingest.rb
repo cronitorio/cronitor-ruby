@@ -575,7 +575,8 @@ module Monitorio
             @reported_rejected_key = true
             Monitorio.log_internal(
               :error,
-              "Monitorio rejected the ingest key (HTTP #{status}), so events are not stored. Check Monitorio.ingest_key."
+              "Monitorio rejected the ingest key (HTTP #{status}), " \
+              'so events are not stored. Check Monitorio.ingest_key.'
             )
           end
         elsif status >= 300

@@ -120,8 +120,11 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
     expect(tagged).not_to have_key('exception')
     expect(JSON.generate(tagged)).not_to include('mechanism', 'ada@example.com')
     expect(tagged['transaction']).to eq('Sidekiq/MonitorioSpecNoticeWorker')
-    expect(tagged['contexts']['sidekiq']).to include('class' => 'MonitorioSpecNoticeWorker', 'queue' => 'monitorio_spec',
-                                                     'arg_types' => %w[String TrueClass])
+    expect(tagged['contexts']['sidekiq']).to include(
+      'class' => 'MonitorioSpecNoticeWorker',
+      'queue' => 'monitorio_spec',
+      'arg_types' => %w[String TrueClass]
+    )
     expect(tagged['tags']).to include('plan' => 'pro', 'queue' => 'monitorio_spec',
                                       'jid' => tagged['contexts']['sidekiq']['jid'])
     expect(tagged['breadcrumbs']['values'].map { |crumb| crumb['message'] }).to include('cart loaded')
@@ -158,8 +161,10 @@ RSpec.describe "Sidekiq integration against real Sidekiq #{Sidekiq::VERSION}" do
   # `perform_async` copies the sidekiq_options of the worker class to the job. This spec pushes the
   # job by the name of the class, so it gives the option itself.
   it 'sends no ping for a job of a worker class with monitorio_disabled' do
-    requests = run_jobs({ 'MONITORIO_API_KEY' => 'fake_api_key_spec' },
-                        [['MonitorioSpecOkWorker', []], ['MonitorioSpecOkWorker', [], { 'monitorio_disabled' => true }]])
+    requests = run_jobs(
+      { 'MONITORIO_API_KEY' => 'fake_api_key_spec' },
+      [['MonitorioSpecOkWorker', []], ['MonitorioSpecOkWorker', [], { 'monitorio_disabled' => true }]]
+    )
 
     expect(ping_names(requests)).to eq(['MonitorioSpecOkWorker?state=run', 'MonitorioSpecOkWorker?state=complete']), log
   end
