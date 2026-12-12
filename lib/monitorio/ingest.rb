@@ -5,9 +5,9 @@ require 'stringio'
 require 'uri'
 require 'zlib'
 
-module Cronitor
+module Monitorio
   module Ingest
-    SDK_NAME = 'cronitor-ruby'
+    SDK_NAME = 'monitorio-ruby'
     MAX_QUEUE_SIZE = 1000
     MAX_RETRY_AFTER = 60.0
     ATEXIT_FLUSH_TIMEOUT = 2.0
@@ -31,7 +31,7 @@ module Cronitor
       # The scheme, host, port and path prefix that pings and envelopes are sent to, or nil when
       # the ingest URL is not an http(s) URL.
       def base_url(ingest_url = nil)
-        raw = ingest_url.nil? ? Cronitor.ingest_url : ingest_url
+        raw = ingest_url.nil? ? Monitorio.ingest_url : ingest_url
         raw = DEFAULT_INGEST_URL if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
         return nil unless raw.is_a?(String)
 
@@ -64,11 +64,11 @@ module Cronitor
       end
 
       def sdk_info
-        { 'name' => SDK_NAME, 'version' => Cronitor::VERSION }
+        { 'name' => SDK_NAME, 'version' => Monitorio::VERSION }
       end
 
       def auth_header(ingest_key)
-        "Sentry sentry_key=#{ingest_key}, sentry_version=7, sentry_client=#{SDK_NAME}/#{Cronitor::VERSION}"
+        "Sentry sentry_key=#{ingest_key}, sentry_version=7, sentry_client=#{SDK_NAME}/#{Monitorio::VERSION}"
       end
 
       def request_headers(ingest_key)
@@ -127,7 +127,7 @@ module Cronitor
             return payload if payload.bytesize <= MAX_EVENT_BYTES
           end
         rescue StandardError => e
-          Cronitor.log_internal(:warn, "Cronitor could not trim an oversized event: #{e}")
+          Monitorio.log_internal(:warn, "Monitorio could not trim an oversized event: #{e}")
         end
         nil
       end
@@ -177,7 +177,7 @@ module Cronitor
 
         get_transport.flush(timeout: timeout)
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor flush failed: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio flush failed: #{e}")
         false
       end
 
@@ -454,21 +454,21 @@ module Cronitor
       end
 
       def resolve_credentials
-        if Cronitor.ingest_key.nil? || Cronitor.ingest_key.to_s.strip.empty?
+        if Monitorio.ingest_key.nil? || Monitorio.ingest_key.to_s.strip.empty?
           unless @reported_missing_key
             @reported_missing_key = true
-            Cronitor.log_internal(
+            Monitorio.log_internal(
               :error,
-              'No ingest_key detected. Set Cronitor.ingest_key to capture exceptions and messages.'
+              'No ingest_key detected. Set Monitorio.ingest_key to capture exceptions and messages.'
             )
           end
           return nil
         end
 
-        parsed = Ingest.credentials_from_key(Cronitor.ingest_key, Cronitor.ingest_url)
+        parsed = Ingest.credentials_from_key(Monitorio.ingest_key, Monitorio.ingest_url)
         if parsed.nil? && !@reported_invalid_key
           @reported_invalid_key = true
-          Cronitor.log_internal(:error, 'Invalid Cronitor.ingest_key or Cronitor.ingest_url.')
+          Monitorio.log_internal(:error, 'Invalid Monitorio.ingest_key or Monitorio.ingest_url.')
         end
         parsed
       end
@@ -480,11 +480,11 @@ module Cronitor
       rescue ThreadError
         @dropped += 1
         if @dropped == 1 || (@dropped % 1000).zero?
-          Cronitor.log_internal(:warn, "Cronitor ingest queue is full, #{@dropped} item(s) dropped so far.")
+          Monitorio.log_internal(:warn, "Monitorio ingest queue is full, #{@dropped} item(s) dropped so far.")
         end
         false
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor could not queue an item: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not queue an item: #{e}")
         false
       end
 
@@ -529,7 +529,7 @@ module Cronitor
               item[1].signal
             end
           rescue StandardError => e
-            Cronitor.log_internal(:warn, "Cronitor could not send an envelope: #{e}")
+            Monitorio.log_internal(:warn, "Monitorio could not send an envelope: #{e}")
           end
         end
       end
@@ -540,9 +540,9 @@ module Cronitor
           @dropped += count
           unless @reported_rate_limit
             @reported_rate_limit = true
-            Cronitor.log_internal(
+            Monitorio.log_internal(
               :warn,
-              format('Cronitor is rate limited for %.0f more seconds; dropping envelopes until then.', left)
+              format('Monitorio is rate limited for %.0f more seconds; dropping envelopes until then.', left)
             )
           end
           return
@@ -552,10 +552,10 @@ module Cronitor
           headers = Ingest.request_headers(ingest_key)
           data = Ingest.gzip_bytes(body)
           response = Hosts.walk(url.delete_suffix('/e')) do |host|
-            @send.call("#{host}/e", data, headers, Cronitor.ingest_timeout)
+            @send.call("#{host}/e", data, headers, Monitorio.ingest_timeout)
           end
         rescue StandardError => e
-          report_send_failure("Cronitor could not send an envelope to #{url}: #{e}")
+          report_send_failure("Monitorio could not send an envelope to #{url}: #{e}")
           return
         end
 
@@ -566,20 +566,21 @@ module Cronitor
           delay = retry_after(response)
           @rate_limited_until = monotonic_now + delay
           @reported_rate_limit = false
-          Cronitor.log_internal(
+          Monitorio.log_internal(
             :warn,
-            format('Cronitor rate limited the envelope (HTTP 429); not sending for %.0f seconds.', delay)
+            format('Monitorio rate limited the envelope (HTTP 429); not sending for %.0f seconds.', delay)
           )
         elsif [401, 403].include?(status)
           unless @reported_rejected_key
             @reported_rejected_key = true
-            Cronitor.log_internal(
+            Monitorio.log_internal(
               :error,
-              "Cronitor rejected the ingest key (HTTP #{status}), so events are not stored. Check Cronitor.ingest_key."
+              "Monitorio rejected the ingest key (HTTP #{status}), " \
+              'so events are not stored. Check Monitorio.ingest_key.'
             )
           end
         elsif status >= 300
-          report_send_failure("Cronitor rejected an envelope with HTTP #{status}.")
+          report_send_failure("Monitorio rejected an envelope with HTTP #{status}.")
         else
           @reported_send_failure = false
         end
@@ -590,9 +591,9 @@ module Cronitor
         return if @reported_oversized_event
 
         @reported_oversized_event = true
-        Cronitor.log_internal(
+        Monitorio.log_internal(
           :warn,
-          "Cronitor did not send an event: it is over #{MAX_EVENT_BYTES / 1000} KB after trimming. " \
+          "Monitorio did not send an event: it is over #{MAX_EVENT_BYTES / 1000} KB after trimming. " \
           'Further oversized events are not logged.'
         )
       end
@@ -602,7 +603,7 @@ module Cronitor
         return if @reported_send_failure
 
         @reported_send_failure = true
-        Cronitor.log_internal(:warn, "#{message} Further failures are not logged until an event is sent.")
+        Monitorio.log_internal(:warn, "#{message} Further failures are not logged until an event is sent.")
       end
 
       def retry_after(response)

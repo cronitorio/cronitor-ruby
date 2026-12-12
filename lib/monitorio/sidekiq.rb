@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'cronitor'
+require 'monitorio'
 
 begin
   require 'sidekiq' unless defined?(::Sidekiq)
@@ -8,7 +8,7 @@ rescue LoadError
   nil
 end
 
-module Cronitor
+module Monitorio
   module Sidekiq
     @auto_enable = true if @auto_enable.nil?
     @auto_installed = false if @auto_installed.nil?
@@ -42,7 +42,7 @@ module Cronitor
           end
         end
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor could not register Sidekiq server middleware: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not register Sidekiq server middleware: #{e}")
       end
 
       def uninstall!
@@ -63,7 +63,7 @@ module Cronitor
           end
         end
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor could not unregister Sidekiq server middleware: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not unregister Sidekiq server middleware: #{e}")
       end
 
       def middleware_registered?
@@ -73,7 +73,7 @@ module Cronitor
         chain = live_server_middleware_chain
         if chain && chain.respond_to?(:exists?)
           return true if chain.exists?(ServerMiddleware)
-          return true if chain_contains_cronitor_subclass?(chain)
+          return true if chain_contains_monitorio_subclass?(chain)
 
           return false
         end
@@ -152,7 +152,7 @@ module Cronitor
         end
       end
 
-      def chain_contains_cronitor_subclass?(chain)
+      def chain_contains_monitorio_subclass?(chain)
         return false unless chain.respond_to?(:entries)
 
         chain.entries.any? do |entry|
@@ -181,10 +181,10 @@ module Cronitor
         previous_active = Thread.current[ACTIVE_KEY]
         Thread.current[ACTIVE_KEY] = true
         previous_job = nil
-        previous_job = Capture.bind_job(job_key(job_payload), series, cronitor(job_payload).env) if monitored
+        previous_job = Capture.bind_job(job_key(job_payload), series, monitorio(job_payload).env) if monitored
 
         begin
-          result = Cronitor.with_scope do |scope|
+          result = Monitorio.with_scope do |scope|
             prepare_scope(scope, job_payload, queue)
             begin
               yield
@@ -229,7 +229,7 @@ module Cronitor
       end
 
       def other_chain_classes
-        chain = Cronitor::Sidekiq.live_server_middleware_chain(config)
+        chain = Monitorio::Sidekiq.live_server_middleware_chain(config)
         return [] unless chain && chain.respond_to?(:entries)
 
         entries = chain.entries
@@ -275,7 +275,7 @@ module Cronitor
         tags['queue'] = queue_name unless queue_name.nil? || queue_name.to_s.empty?
         scope.set_tags(tags) unless tags.empty?
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor could not prepare Sidekiq scope: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not prepare Sidekiq scope: #{e}")
       end
 
       def build_context(job_payload, queue)
@@ -288,7 +288,7 @@ module Cronitor
           'created_at' => job_payload['created_at'],
           'enqueued_at' => job_payload['enqueued_at']
         }
-        if Cronitor.send_default_pii
+        if Monitorio.send_default_pii
           ctx['args'] = Filtering.filter_and_truncate(job_payload['args'])
         else
           ctx['arg_types'] = Filtering.argument_types(job_payload['args'])
@@ -300,24 +300,28 @@ module Cronitor
         {}
       end
 
-      def cronitor(job_payload)
-        Cronitor::Monitor.new(job_key(job_payload))
+      def monitorio(job_payload)
+        Monitorio::Monitor.new(job_key(job_payload))
       end
 
-      def cronitor_disabled?(job_payload)
-        if job_payload.key?('cronitor_enabled')
-          !job_payload.fetch('cronitor_enabled', Cronitor.auto_discover_sidekiq)
+      def monitorio_disabled?(job_payload)
+        if job_payload.key?('monitorio_enabled')
+          !job_payload.fetch('monitorio_enabled', Monitorio.auto_discover_sidekiq)
+        elsif job_payload.key?('cronitor_enabled')
+          !job_payload.fetch('cronitor_enabled', Monitorio.auto_discover_sidekiq)
+        elsif job_payload.key?('monitorio_disabled')
+          job_payload['monitorio_disabled']
         else
-          job_payload.fetch('cronitor_disabled', options(job_payload).fetch('disabled', !Cronitor.auto_discover_sidekiq))
+          job_payload.fetch('cronitor_disabled', options(job_payload).fetch('disabled', !Monitorio.auto_discover_sidekiq))
         end
       end
 
       def job_key(job_payload)
-        job_payload['cronitor_key'] || options(job_payload)['key'] || job_payload['class']
+        job_payload['monitorio_key'] || job_payload['cronitor_key'] || options(job_payload)['key'] || job_payload['class']
       end
 
       def options(job_payload)
-        opts = job_payload['cronitor']
+        opts = job_payload['monitorio'] || job_payload['cronitor']
         opts.is_a?(Hash) ? opts : {}
       end
 
@@ -325,43 +329,43 @@ module Cronitor
         if defined?(::Sidekiq) && ::Sidekiq.respond_to?(:logger) && ::Sidekiq.logger
           ::Sidekiq.logger
         else
-          Cronitor.logger
+          Monitorio.logger
         end
       end
 
       def ping(job_payload:, state:, message: nil, series: nil)
         return unless should_ping?(job_payload)
 
-        sidekiq_logger&.debug("[cronitor] ping: worker=#{job_key(job_payload)} state=#{state} message=#{message}")
+        sidekiq_logger&.debug("[monitorio] ping: worker=#{job_key(job_payload)} state=#{state} message=#{message}")
 
         params = { state: state, message: message }
         params[:series] = series unless series.nil?
-        cronitor(job_payload).ping(params)
-      rescue Cronitor::Error => e
-        sidekiq_logger&.error("[cronitor] error during ping: worker=#{job_key(job_payload)} error=#{e.message}")
+        monitorio(job_payload).ping(params)
+      rescue Monitorio::Error => e
+        sidekiq_logger&.error("[monitorio] error during ping: worker=#{job_key(job_payload)} error=#{e.message}")
       rescue StandardError => e
-        sidekiq_logger&.error("[cronitor] unexpected error: worker=#{job_key(job_payload)} error=#{e.message}")
+        sidekiq_logger&.error("[monitorio] unexpected error: worker=#{job_key(job_payload)} error=#{e.message}")
         sidekiq_logger&.error(e.backtrace.first) if e.backtrace && e.backtrace.first
       end
 
       def capture_error(job_payload, error)
-        return unless Cronitor.capture_exceptions && Cronitor.ingest_key_configured?
+        return unless Monitorio.capture_exceptions && Monitorio.ingest_key_configured?
         return if Capture.captured?(error)
-        return if Cronitor.excluded_exception?(error)
+        return if Monitorio.excluded_exception?(error)
 
         Capture._capture_exception(error, mechanism: 'sidekiq', handled: false)
       rescue StandardError => e
-        sidekiq_logger&.error("[cronitor] error during capture: worker=#{job_key(job_payload)} error=#{e.message}")
+        sidekiq_logger&.error("[monitorio] error during capture: worker=#{job_key(job_payload)} error=#{e.message}")
       end
 
       def should_ping?(job_payload)
-        !cronitor(job_payload).ping_key.nil? && !cronitor_disabled?(job_payload)
+        !monitorio(job_payload).ping_key.nil? && !monitorio_disabled?(job_payload)
       end
     end
   end
 end
 
-require 'cronitor/sidekiq/sidekiq_scheduler' if defined?(::SidekiqScheduler)
-require 'cronitor/sidekiq/periodic_jobs' if defined?(::Sidekiq::Periodic)
+require 'monitorio/sidekiq/sidekiq_scheduler' if defined?(::SidekiqScheduler)
+require 'monitorio/sidekiq/periodic_jobs' if defined?(::Sidekiq::Periodic)
 
-Cronitor::Sidekiq.install! if defined?(::Sidekiq)
+Monitorio::Sidekiq.install! if defined?(::Sidekiq)

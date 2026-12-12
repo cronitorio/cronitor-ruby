@@ -29,18 +29,18 @@ module FrameworkCaptureHelper
   def self.included(base)
     base.let(:transport) { StubTransport.new }
     base.around do |example|
-      saved = { api_key: Cronitor.api_key, ingest_key: Cronitor.ingest_key, logger: Cronitor.logger }
-      previous = Cronitor::Ingest.set_transport(transport)
-      Cronitor::Scope.reset!
-      Cronitor.logger = Logger.new(StringIO.new)
-      Cronitor.api_key = nil
-      Cronitor.ingest_key = INGEST_KEY
+      saved = { api_key: Monitorio.api_key, ingest_key: Monitorio.ingest_key, logger: Monitorio.logger }
+      previous = Monitorio::Ingest.set_transport(transport)
+      Monitorio::Scope.reset!
+      Monitorio.logger = Logger.new(StringIO.new)
+      Monitorio.api_key = nil
+      Monitorio.ingest_key = INGEST_KEY
       begin
         example.run
       ensure
-        Cronitor::Scope.reset!
-        Cronitor::Ingest.set_transport(previous)
-        saved.each { |k, v| Cronitor.public_send("#{k}=", v) }
+        Monitorio::Scope.reset!
+        Monitorio::Ingest.set_transport(previous)
+        saved.each { |k, v| Monitorio.public_send("#{k}=", v) }
       end
     end
   end
@@ -49,10 +49,10 @@ module FrameworkCaptureHelper
   # and reports a message. With `tagged: false` it reports only the message.
   def self.report_notice(tagged: true)
     if tagged
-      Cronitor.set_tag('plan', 'pro')
-      Cronitor.add_breadcrumb('cart loaded', category: 'shop')
+      Monitorio.set_tag('plan', 'pro')
+      Monitorio.add_breadcrumb('cart loaded', category: 'shop')
     end
-    Cronitor.capture_message('stock is low', level: 'warning')
+    Monitorio.capture_message('stock is low', level: 'warning')
   end
 
   def events

@@ -4,7 +4,7 @@
 require 'spec_helper'
 require 'rack'
 require 'rack/mock'
-require 'cronitor/rack'
+require 'monitorio/rack'
 require_relative 'support/capture_helper'
 
 begin
@@ -18,7 +18,7 @@ RSpec.describe 'Rack integration against real Rack' do
 
   let(:app) do
     Rack::Builder.new do
-      use Cronitor::Rack::CaptureExceptions
+      use Monitorio::Rack::CaptureExceptions
       run(lambda do |env|
         case env['PATH_INFO']
         when '/boom' then raise KeyError.new('order exploded')
@@ -76,7 +76,7 @@ RSpec.describe 'Rack integration against real Rack' do
   if defined?(Sinatra::Base)
     it "uses the Sinatra route pattern as transaction (sinatra #{Sinatra::VERSION})" do
       sinatra_app = Class.new(Sinatra::Base) do
-        use Cronitor::Rack::CaptureExceptions
+        use Monitorio::Rack::CaptureExceptions
         set :environment, :production
         set :host_authorization, { permitted_hosts: [] } if Sinatra::VERSION >= '4'
         get('/orders/:id/charge') { raise KeyError.new('charge failed') }
@@ -93,7 +93,7 @@ RSpec.describe 'Rack integration against real Rack' do
 
     it 'sends a message captured in a Sinatra route with the request data and the scope' do
       sinatra_app = Class.new(Sinatra::Base) do
-        use Cronitor::Rack::CaptureExceptions
+        use Monitorio::Rack::CaptureExceptions
         set :environment, :production
         set :host_authorization, { permitted_hosts: [] } if Sinatra::VERSION >= '4'
         post('/orders/:id/notice') do
@@ -114,24 +114,24 @@ RSpec.describe 'Rack integration against real Rack' do
 
     it 'uses the Sinatra route pattern as transaction for a message and a handled error in a route' do
       sinatra_app = Class.new(Sinatra::Base) do
-        use Cronitor::Rack::CaptureExceptions
+        use Monitorio::Rack::CaptureExceptions
         set :environment, :production
         set :host_authorization, { permitted_hosts: [] } if Sinatra::VERSION >= '4'
-        before { Cronitor.capture_message('before filter') }
+        before { Monitorio.capture_message('before filter') }
 
         get('/orders/:id/notice') do
-          Cronitor.capture_message('stock is low')
+          Monitorio.capture_message('stock is low')
           begin
             raise KeyError.new('no stock')
           rescue KeyError => e
-            Cronitor.capture_exception(e)
+            Monitorio.capture_exception(e)
           end
-          Cronitor.with_scope { Cronitor.capture_message('in a nested scope') }
+          Monitorio.with_scope { Monitorio.capture_message('in a nested scope') }
           'noticed'
         end
         get('/orders/:id/named') do
-          Cronitor::Scope.current.transaction = 'orders#named'
-          Cronitor.capture_message('named by the application')
+          Monitorio::Scope.current.transaction = 'orders#named'
+          Monitorio.capture_message('named by the application')
           'named'
         end
       end

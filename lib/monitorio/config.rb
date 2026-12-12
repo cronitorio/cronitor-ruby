@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-module Cronitor
+module Monitorio
   MONITOR_TYPES = [
     TYPE_JOB = 'job',
     TYPE_HEARTBEAT = 'heartbeat',
@@ -8,12 +8,13 @@ module Cronitor
     TYPE_ERROR = 'error'
   ].freeze
   YAML_KEYS = MONITOR_TYPES.map { |t| "#{t}s" }.freeze
+  DEFAULT_CONFIG_FILES = %w[./monitorio.yaml ./cronitor.yaml].freeze
   DEFAULT_INGEST_URL = 'https://ingest.monitor.io'
   DEFAULT_TIMEOUT = 10
   DEFAULT_INGEST_TIMEOUT = 5
   DEFAULT_MAX_BREADCRUMBS = 100
   DEFAULT_BREADCRUMBS_LOGGER = %i[logger http].freeze
-  INTERNAL_LOG_GUARD_KEY = :__cronitor_internal_logging
+  INTERNAL_LOG_GUARD_KEY = :__monitorio_internal_logging
   SIDEKIQ_EXCLUDED_EXCEPTIONS = [
     'Sidekiq::JobRetry::Handled',
     'Sidekiq::JobRetry::Skip'
@@ -43,10 +44,10 @@ module Cronitor
   DEFAULT_EXCLUDED_EXCEPTIONS = SIDEKIQ_EXCLUDED_EXCEPTIONS.dup.freeze
   REMOVED_ENV_VARS = {
     'CRONITOR_TELEMETRY_DOMAIN' =>
-      'Set Cronitor.ingest_url or CRONITOR_INGEST_URL to the host for pings and error events ' \
+      'Set Monitorio.ingest_url or MONITORIO_INGEST_URL to the host for pings and error events ' \
       '(EU: https://eu.ingest.monitor.io).',
     'CRONITOR_PING_TIMEOUT' =>
-      'Set Cronitor.ingest_timeout or CRONITOR_INGEST_TIMEOUT to the seconds allowed for a ping or an error event.'
+      'Set Monitorio.ingest_timeout or MONITORIO_INGEST_TIMEOUT to the seconds allowed for a ping or an error event.'
   }.freeze
 
   class << self
@@ -64,13 +65,13 @@ module Cronitor
     # drop it. See the README section "Changing or dropping events".
     def before_send=(hook)
       unless hook.nil? || hook.respond_to?(:call)
-        raise ArgumentError.new('Cronitor.before_send must respond to call(event, hint), or be nil')
+        raise ArgumentError.new('Monitorio.before_send must respond to call(event, hint), or be nil')
       end
 
       @before_send = hook
     end
 
-    # Seconds allowed for a call to the Cronitor REST API.
+    # Seconds allowed for a call to the Monitorio REST API.
     def timeout
       positive_seconds(@timeout, DEFAULT_TIMEOUT)
     end
@@ -83,7 +84,7 @@ module Cronitor
     def ingest_key=(value)
       @ingest_key = value
       @ingest_key_configured = !value.nil? && !value.to_s.strip.empty?
-      LocalVariables.sync! if defined?(Cronitor::LocalVariables)
+      LocalVariables.sync! if defined?(Monitorio::LocalVariables)
     end
 
     def ingest_key_configured?
@@ -92,7 +93,7 @@ module Cronitor
 
     def include_local_variables=(value)
       @include_local_variables = !!value
-      LocalVariables.sync! if defined?(Cronitor::LocalVariables)
+      LocalVariables.sync! if defined?(Monitorio::LocalVariables)
     end
 
     def project_root=(value)
@@ -218,7 +219,7 @@ module Cronitor
                         str = value.to_s
                         str == File::SEPARATOR ? str : str.sub(%r{#{Regexp.escape(File::SEPARATOR)}+\z}, '')
                       end
-      Capture.reset_release_cache! if defined?(Cronitor::Capture)
+      Capture.reset_release_cache! if defined?(Monitorio::Capture)
     end
 
     def exception_matches_list?(exception, list)
@@ -243,6 +244,16 @@ module Cronitor
       nil
     end
 
+    def env_fetch(primary, fallback, default = nil)
+      val = ENV.fetch(primary, nil)
+      return val unless val.nil? || val.empty?
+
+      val = ENV.fetch(fallback, nil)
+      return val unless val.nil? || val.empty?
+
+      default
+    end
+
     def positive_seconds(value, default)
       seconds = value.is_a?(Integer) ? value : Float(value)
       seconds.positive? && seconds.finite? ? seconds : default
@@ -251,16 +262,18 @@ module Cronitor
     end
   end
 
-  self.api_key = ENV.fetch('CRONITOR_API_KEY', nil)
-  self.api_version = ENV.fetch('CRONITOR_API_VERSION', nil)
-  self.environment = ENV.fetch('CRONITOR_ENVIRONMENT', nil)
-  self.timeout = ENV.fetch('CRONITOR_TIMEOUT', DEFAULT_TIMEOUT)
-  self.ingest_timeout = ENV.fetch('CRONITOR_INGEST_TIMEOUT', DEFAULT_INGEST_TIMEOUT)
-  self.config = ENV.fetch('CRONITOR_CONFIG', nil)
-  self.auto_discover_sidekiq = ENV.fetch('CRONITOR_AUTO_DISCOVER_SIDEKIQ', 'true').casecmp('true').zero? # https://github.com/cronitorio/cronitor-sidekiq
-  self.ingest_key = ENV.fetch('CRONITOR_INGEST_KEY', nil)
-  self.ingest_url = ENV.fetch('CRONITOR_INGEST_URL', DEFAULT_INGEST_URL)
-  self.release = ENV.fetch('CRONITOR_RELEASE', nil)
+  self.api_key = env_fetch('MONITORIO_API_KEY', 'CRONITOR_API_KEY')
+  self.api_version = env_fetch('MONITORIO_API_VERSION', 'CRONITOR_API_VERSION')
+  self.environment = env_fetch('MONITORIO_ENVIRONMENT', 'CRONITOR_ENVIRONMENT')
+  self.timeout = env_fetch('MONITORIO_TIMEOUT', 'CRONITOR_TIMEOUT', DEFAULT_TIMEOUT)
+  self.ingest_timeout = env_fetch('MONITORIO_INGEST_TIMEOUT', 'CRONITOR_INGEST_TIMEOUT', DEFAULT_INGEST_TIMEOUT)
+  self.config = env_fetch('MONITORIO_CONFIG', 'CRONITOR_CONFIG')
+  self.auto_discover_sidekiq = env_fetch(
+    'MONITORIO_AUTO_DISCOVER_SIDEKIQ', 'CRONITOR_AUTO_DISCOVER_SIDEKIQ', 'true'
+  ).casecmp('true').zero?
+  self.ingest_key = env_fetch('MONITORIO_INGEST_KEY', 'CRONITOR_INGEST_KEY')
+  self.ingest_url = env_fetch('MONITORIO_INGEST_URL', 'CRONITOR_INGEST_URL', DEFAULT_INGEST_URL)
+  self.release = env_fetch('MONITORIO_RELEASE', 'CRONITOR_RELEASE')
   self.capture_exceptions = true
   self.default_project_root = Dir.pwd
   self.breadcrumbs_logger = DEFAULT_BREADCRUMBS_LOGGER.dup

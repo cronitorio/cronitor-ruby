@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require 'bundler/setup'
-require 'cronitor'
+require 'monitorio'
 
 require 'pry'
 Pry.start

@@ -3,7 +3,7 @@ name: Publish
 on:
   push:
     tags:
-      - '*'
+      - 'monitorio-v*'
 
 permissions:
   contents: read
@@ -27,13 +27,13 @@ jobs:
           ruby-version: '3.3'
       - name: Check that the tag matches the gem version
         run: |
-          version="$(ruby -Ilib -e 'require "cronitor/version"; print Cronitor::VERSION')"
-          test "${GITHUB_REF_NAME#v}" = "$version"
+          version="$(ruby -Ilib -e 'require "monitorio/version"; print Monitorio::VERSION')"
+          test "${GITHUB_REF_NAME#monitorio-v}" = "$version"
       # No stored API key. rubygems.org trusts this repository and this workflow file
-      # (gem "cronitor", Trusted publishers) and gives the job a key that expires.
+      # (gem "monitorio", Trusted publishers) and gives the job a key that expires.
       - name: Get RubyGems credentials
         uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
       - name: Build and push the gem
         run: |
-          gem build cronitor.gemspec
-          gem push "cronitor-${GITHUB_REF_NAME#v}.gem"
+          gem build monitorio.gemspec
+          gem push "monitorio-${GITHUB_REF_NAME#monitorio-v}.gem"

@@ -1,24 +1,24 @@
 # frozen_string_literal: true
 
-module Cronitor
+module Monitorio
   module ErrorTrackingAPI
     API_BASE_URL = 'https://monitor.io'
     MAX_PAGE_SIZE = 200
 
     class << self
       def require_api_key(api_key)
-        key = api_key || Cronitor.api_key
+        key = api_key || Monitorio.api_key
         unless key && !key.to_s.empty?
-          raise Error.new('No API key detected. Set Cronitor.api_key or pass api_key parameter')
+          raise Error.new('No API key detected. Set Monitorio.api_key or pass api_key parameter')
         end
 
         key
       end
 
       def headers(api_version: nil, json_body: false)
-        result = { 'User-Agent' => "cronitor-ruby-#{Cronitor::VERSION}" }
+        result = { 'User-Agent' => "monitorio-ruby-#{Monitorio::VERSION}" }
         result['Content-Type'] = 'application/json' if json_body
-        version = api_version || Cronitor.api_version
+        version = api_version || Monitorio.api_version
         result['Cronitor-Version'] = version if version
         result
       end
@@ -60,7 +60,7 @@ module Cronitor
       end
 
       def request_timeout
-        Cronitor.timeout || 10
+        Monitorio.timeout || 10
       end
     end
   end
@@ -127,7 +127,7 @@ module Cronitor
 
     def initialize(key, api_key: nil)
       @key = key
-      @api_key = api_key || Cronitor.api_key
+      @api_key = api_key || Monitorio.api_key
     end
 
     # The API key is a credential, and the data can hold an ingest key. inspect and pp show neither.
@@ -138,12 +138,12 @@ module Cronitor
     def data
       return @data if defined?(@data) && !@data.nil?
 
-      @data = Cronitor.symbolize_keys(fetch)
+      @data = Monitorio.symbolize_keys(fetch)
       @data
     end
 
     def data=(value)
-      @data = value.nil? ? nil : Cronitor.symbolize_keys(value)
+      @data = value.nil? ? nil : Monitorio.symbolize_keys(value)
     end
 
     def ingest_key
@@ -294,7 +294,7 @@ module Cronitor
 
     def initialize(key, api_key: nil)
       @key = key
-      @api_key = api_key || Cronitor.api_key
+      @api_key = api_key || Monitorio.api_key
     end
 
     # The API key is a credential, and the data can hold an ingest key. inspect and pp show neither.
@@ -305,12 +305,12 @@ module Cronitor
     def data
       return @data if defined?(@data) && !@data.nil?
 
-      @data = Cronitor.symbolize_keys(fetch)
+      @data = Monitorio.symbolize_keys(fetch)
       @data
     end
 
     def data=(value)
-      @data = value.nil? ? nil : Cronitor.symbolize_keys(value)
+      @data = value.nil? ? nil : Monitorio.symbolize_keys(value)
     end
 
     def update(status:, env: nil, api_key: nil)

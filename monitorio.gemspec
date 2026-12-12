@@ -2,16 +2,24 @@
 
 lib = File.expand_path('lib', __dir__)
 $LOAD_PATH.unshift(lib) unless $LOAD_PATH.include?(lib)
-require 'cronitor/version'
+require 'monitorio/version'
 
 Gem::Specification.new do |spec|
-  spec.name        = 'cronitor'
-  spec.version     = Cronitor::VERSION
+  spec.name        = 'monitorio'
+  spec.version     = Monitorio::VERSION
   spec.authors     = ['Jeff Byrnes', 'August Flanagan']
-  spec.email       = ['thejeffbyrnes@gmail.com', 'august@cronitor.io']
+  spec.email       = ['thejeffbyrnes@gmail.com', 'august@monitor.io']
 
-  spec.summary     = 'An interface for the Cronitor API'
-  spec.homepage    = 'https://github.com/cronitorio/cronitor-ruby'
+  spec.summary     = 'An interface for the Monitorio API'
+  spec.description = 'Official Ruby SDK for Monitorio — job monitoring, error tracking, and telemetry.'
+  spec.homepage    = 'https://monitor.io'
+  spec.license     = 'MIT'
+
+  spec.metadata = {
+    'homepage_uri' => 'https://monitor.io',
+    'source_code_uri' => 'https://github.com/cronitorio/cronitor-ruby',
+    'documentation_uri' => 'https://monitor.io/docs'
+  }
 
   spec.required_ruby_version = '>= 2.5'
 

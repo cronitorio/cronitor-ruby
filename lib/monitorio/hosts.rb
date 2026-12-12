@@ -4,7 +4,7 @@ require 'openssl'
 require 'socket'
 require 'timeout'
 
-module Cronitor
+module Monitorio
   # The hosts that pings and error events are sent to, and the order they are tried in.
   module Hosts
     US_HOSTS = %w[https://ingest.monitor.io https://cronitor.link https://monitor.io].freeze

@@ -2,6 +2,6 @@
 
 source 'https://rubygems.org'
 
-gem 'cronitor', path: '..'
+gem 'monitorio', path: '..'
 gem 'rspec', '~> 3.3'
 gem 'sidekiq', '~> 7.3'

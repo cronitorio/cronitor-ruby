@@ -7,9 +7,9 @@ jobs:
         schedule: 'every 10 minutes'
 
 checks:
-    cronitor-homepage:
+    monitorio-homepage:
         request:
-            url: 'https://cronitor.io'
+            url: 'https://monitor.io'
         assertions:
             - 'response.time < 2s'
 

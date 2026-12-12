@@ -4,13 +4,13 @@ require 'spec_helper'
 require 'rack'
 require 'rake'
 require 'stringio'
-require 'cronitor/rack'
-require 'cronitor/rake'
-require 'cronitor/sidekiq'
-require 'cronitor/active_job'
-require 'cronitor/rails'
+require 'monitorio/rack'
+require 'monitorio/rake'
+require 'monitorio/sidekiq'
+require 'monitorio/active_job'
+require 'monitorio/rails'
 
-RSpec.describe 'Cronitor framework integrations' do
+RSpec.describe 'Monitorio framework integrations' do
   let(:captured_events) { [] }
   let(:flushed) { [] }
   let(:stub_transport) do
@@ -31,34 +31,34 @@ RSpec.describe 'Cronitor framework integrations' do
 
   around do |example|
     saved = {
-      api_key: Cronitor.api_key,
-      ingest_key: Cronitor.ingest_key,
-      environment: Cronitor.environment,
-      capture_exceptions: Cronitor.capture_exceptions,
-      auto_discover_sidekiq: Cronitor.auto_discover_sidekiq,
-      send_default_pii: Cronitor.send_default_pii,
-      excluded_exceptions: Cronitor.excluded_exceptions.dup,
-      rails_error_subscriber: Cronitor.rails_error_subscriber,
-      logger: Cronitor.logger
+      api_key: Monitorio.api_key,
+      ingest_key: Monitorio.ingest_key,
+      environment: Monitorio.environment,
+      capture_exceptions: Monitorio.capture_exceptions,
+      auto_discover_sidekiq: Monitorio.auto_discover_sidekiq,
+      send_default_pii: Monitorio.send_default_pii,
+      excluded_exceptions: Monitorio.excluded_exceptions.dup,
+      rails_error_subscriber: Monitorio.rails_error_subscriber,
+      logger: Monitorio.logger
     }
-    previous_transport = Cronitor::Ingest.set_transport(stub_transport)
-    Cronitor::Scope.reset!
-    Cronitor::Sidekiq.reset_state_for_test!
-    Cronitor.logger = Logger.new(StringIO.new)
-    Cronitor.api_key = nil
-    Cronitor.ingest_key = 'ing_test_integrations'
-    Cronitor.capture_exceptions = true
-    Cronitor.auto_discover_sidekiq = true
-    Cronitor.send_default_pii = false
-    Cronitor.excluded_exceptions = Cronitor::DEFAULT_EXCLUDED_EXCEPTIONS.dup
-    Cronitor.rails_error_subscriber = true
+    previous_transport = Monitorio::Ingest.set_transport(stub_transport)
+    Monitorio::Scope.reset!
+    Monitorio::Sidekiq.reset_state_for_test!
+    Monitorio.logger = Logger.new(StringIO.new)
+    Monitorio.api_key = nil
+    Monitorio.ingest_key = 'ing_test_integrations'
+    Monitorio.capture_exceptions = true
+    Monitorio.auto_discover_sidekiq = true
+    Monitorio.send_default_pii = false
+    Monitorio.excluded_exceptions = Monitorio::DEFAULT_EXCLUDED_EXCEPTIONS.dup
+    Monitorio.rails_error_subscriber = true
 
     example.run
   ensure
-    Cronitor::Scope.reset!
-    Cronitor::Sidekiq.reset_state_for_test!
-    Cronitor::Ingest.set_transport(previous_transport)
-    saved.each { |k, v| Cronitor.public_send("#{k}=", v) }
+    Monitorio::Scope.reset!
+    Monitorio::Sidekiq.reset_state_for_test!
+    Monitorio::Ingest.set_transport(previous_transport)
+    saved.each { |k, v| Monitorio.public_send("#{k}=", v) }
   end
 
   describe 'Rack integration' do
@@ -68,7 +68,7 @@ RSpec.describe 'Cronitor framework integrations' do
         body_in_app = env['rack.input'].read
         raise RuntimeError, 'checkout exploded'
       end
-      app = Cronitor::Rack::CaptureExceptions.new(inner_app)
+      app = Monitorio::Rack::CaptureExceptions.new(inner_app)
 
       payload = JSON.generate(order_id: 42, password: 's3cr3t', card_number: '4111-1111-1111-1111')
       env = Rack::MockRequest.env_for(
@@ -112,7 +112,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'skips bodies larger than 10 KB and non-form/JSON content types' do
-      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise StandardError, 'boom' })
+      app = Monitorio::Rack::CaptureExceptions.new(->(_env) { raise StandardError, 'boom' })
 
       large_env = Rack::MockRequest.env_for(
         '/upload',
@@ -134,9 +134,9 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'includes cookies and user.ip_address when send_default_pii is true without overwriting user ip' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
 
-      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise StandardError, 'pii boom' })
+      app = Monitorio::Rack::CaptureExceptions.new(->(_env) { raise StandardError, 'pii boom' })
       env = Rack::MockRequest.env_for(
         '/profile',
         'HTTP_COOKIE' => 'theme=dark',
@@ -151,8 +151,8 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(event['request']['cookies']).to eq('theme' => 'dark')
       expect(event['request']['headers']['Authorization']).to eq('[Filtered]')
 
-      explicit_ip_app = Cronitor::Rack::CaptureExceptions.new(lambda do |_e|
-        Cronitor.set_user(id: 'u1', ip_address: '1.1.1.1')
+      explicit_ip_app = Monitorio::Rack::CaptureExceptions.new(lambda do |_e|
+        Monitorio.set_user(id: 'u1', ip_address: '1.1.1.1')
         raise StandardError, 'explicit ip'
       end)
       expect { explicit_ip_app.call(env) }.to raise_error(StandardError, 'explicit ip')
@@ -171,7 +171,7 @@ RSpec.describe 'Cronitor framework integrations' do
         end
       end
 
-      app = Cronitor::Rack::CaptureExceptions.new(sinatra_like_app)
+      app = Monitorio::Rack::CaptureExceptions.new(sinatra_like_app)
       request = Rack::MockRequest.new(app)
       res_500 = request.post('/orders/99/charge')
       expect(res_500.status).to eq(500)
@@ -185,9 +185,9 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'fails closed on deep nesting beyond max depth for JSON, form, query string, and filter_and_truncate' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
       deep = 22.times.reduce('password' => 'hunter2') { |acc, i| { "l#{i}" => acc } }
-      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise RuntimeError, 'deep boom' })
+      app = Monitorio::Rack::CaptureExceptions.new(->(_env) { raise RuntimeError, 'deep boom' })
 
       json_env = Rack::MockRequest.env_for(
         '/deep',
@@ -214,14 +214,14 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(JSON.generate(captured_events.last['request']['data'])).not_to include('hunter2')
       expect(JSON.generate(captured_events.last['request']['data'])).to include('[Filtered]')
 
-      truncated = Cronitor::Filtering.filter_and_truncate([deep])
+      truncated = Monitorio::Filtering.filter_and_truncate([deep])
       expect(truncated.inspect).not_to include('hunter2')
       expect(truncated.inspect).to include('[Filtered]')
     end
   end
 
   describe 'Sidekiq integration' do
-    let(:middleware) { Cronitor::Sidekiq::ServerMiddleware.new }
+    let(:middleware) { Monitorio::Sidekiq::ServerMiddleware.new }
     let(:job_payload) do
       {
         'class' => 'BillingWorker',
@@ -241,9 +241,9 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'captures exceptions and sends pings with ingest_key only (no api_key), and filters/truncates args' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
       ping_states = []
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_states << params[:state] }
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) { |_m, params| ping_states << params[:state] }
       expect do
         middleware.call(nil, job_payload, 'critical') { raise RuntimeError, 'stripe down' }
       end.to raise_error(RuntimeError, 'stripe down')
@@ -264,13 +264,13 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(ctx['error_class']).to eq('Timeout::Error')
       expect(ctx['args'][0]).to eq(42)
       expect(ctx['args'][1]['token']).to eq('[Filtered]')
-      expect(ctx['args'][1]['note'].length).to eq(Cronitor::Filtering::DEFAULT_MAX_STRING_LENGTH)
+      expect(ctx['args'][1]['note'].length).to eq(Monitorio::Filtering::DEFAULT_MAX_STRING_LENGTH)
     end
 
     it 'removes secrets from the message of the fail ping' do
-      Cronitor.api_key = 'api_key_123'
+      Monitorio.api_key = 'api_key_123'
       ping_calls = []
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
       text = 'connect to redis://worker:redispass77@cache.internal:6379 failed, api_key=sk_live_abc123 for jane@mail.example.test'
 
       expect do
@@ -283,9 +283,9 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'captures errors for cronitor_disabled jobs and uses wrapped ActiveJob class name' do
-      Cronitor.api_key = 'api_key_123'
+      Monitorio.api_key = 'api_key_123'
       ping_calls = []
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
 
       disabled_payload = job_payload.merge(
         'class' => 'ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper',
@@ -304,9 +304,9 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends run/complete/fail pings and links monitor/series tags when monitored' do
-      Cronitor.api_key = 'api_key_123'
+      Monitorio.api_key = 'api_key_123'
       ping_calls = []
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) do |monitor, params|
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) do |monitor, params|
         ping_calls << [monitor.key, params]
         true
       end
@@ -335,17 +335,23 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'respects cronitor_enabled, deprecated cronitor hash, and auto_discover_sidekiq' do
-      Cronitor.api_key = 'api_key_123'
-      Cronitor.auto_discover_sidekiq = false
+      Monitorio.api_key = 'api_key_123'
+      Monitorio.auto_discover_sidekiq = false
 
       expect(middleware.send(:should_ping?, job_payload)).to be(false)
       expect(middleware.send(:should_ping?, job_payload.merge('cronitor_enabled' => true))).to be(true)
 
-      Cronitor.auto_discover_sidekiq = true
+      Monitorio.auto_discover_sidekiq = true
       deprecated = job_payload.merge('cronitor' => { 'key' => 'legacy-key', 'disabled' => true })
       expect(middleware.send(:job_key, deprecated)).to eq('legacy-key')
       expect(middleware.send(:should_ping?, deprecated)).to be(false)
       expect(middleware.send(:should_ping?, deprecated.merge('cronitor_disabled' => false))).to be(true)
+
+      expect(middleware.send(:job_key, job_payload.merge('monitorio_key' => 'mon-key', 'cronitor_key' => 'cro-key')))
+        .to eq('mon-key')
+      expect(middleware.send(:should_ping?, job_payload.merge('monitorio_disabled' => true))).to be(false)
+      Monitorio.auto_discover_sidekiq = false
+      expect(middleware.send(:should_ping?, job_payload.merge('monitorio_enabled' => true))).to be(true)
     end
 
     it 'auto-registers middleware without duplicating and respects auto_enable = false' do
@@ -376,30 +382,30 @@ RSpec.describe 'Cronitor framework integrations' do
       fake_sidekiq.define_singleton_method(:configure_server) { |&blk| blk.call(fake_config) }
       stub_const('Sidekiq', fake_sidekiq)
 
-      Cronitor::Sidekiq.install!
-      Cronitor::Sidekiq.install!
-      chain.add(Cronitor::Sidekiq::ServerMiddleware)
-      expect(chain.entries).to eq([Cronitor::Sidekiq::ServerMiddleware])
+      Monitorio::Sidekiq.install!
+      Monitorio::Sidekiq.install!
+      chain.add(Monitorio::Sidekiq::ServerMiddleware)
+      expect(chain.entries).to eq([Monitorio::Sidekiq::ServerMiddleware])
 
-      Cronitor::Sidekiq.auto_enable = false
+      Monitorio::Sidekiq.auto_enable = false
       expect(chain.entries).to be_empty
 
-      Cronitor::Sidekiq.install!
+      Monitorio::Sidekiq.install!
       expect(chain.entries).to be_empty
     end
 
-    it 'exposes Cronitor::Sidekiq.auto_enable before Sidekiq is loaded' do
+    it 'exposes Monitorio::Sidekiq.auto_enable before Sidekiq is loaded' do
       expect(defined?(::Sidekiq)).to be_nil
-      expect(Cronitor::Sidekiq.auto_enable).to be(true)
+      expect(Monitorio::Sidekiq.auto_enable).to be(true)
 
-      Cronitor::Sidekiq.auto_enable = false
-      expect(Cronitor::Sidekiq.auto_enable).to be(false)
+      Monitorio::Sidekiq.auto_enable = false
+      expect(Monitorio::Sidekiq.auto_enable).to be(false)
     end
 
     it 'suppresses only pings when legacy Sidekiq::Cronitor::ServerMiddleware is present, preserving scope and capture' do
-      Cronitor.api_key = 'api_key_123'
+      Monitorio.api_key = 'api_key_123'
       ping_calls = []
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
 
       legacy_mod = Module.new
       legacy_mw = Class.new
@@ -408,7 +414,7 @@ RSpec.describe 'Cronitor framework integrations' do
       fake_sidekiq.const_set(:Cronitor, legacy_mod)
 
       entry_struct = Struct.new(:klass)
-      chain = double('Chain', entries: [entry_struct.new(Cronitor::Sidekiq::ServerMiddleware),
+      chain = double('Chain', entries: [entry_struct.new(Monitorio::Sidekiq::ServerMiddleware),
                                         entry_struct.new(legacy_mw)])
       fake_cfg = double('SidekiqConfig', server_middleware: chain)
       fake_sidekiq.define_singleton_method(:default_configuration) { fake_cfg }
@@ -416,9 +422,9 @@ RSpec.describe 'Cronitor framework integrations' do
 
       # First job mutates scope; state must not leak to the next job
       result = middleware.call(nil, job_payload.merge('cronitor_disabled' => true), 'critical') do
-        Cronitor.set_user(id: 'prev-user')
-        Cronitor.set_tag('tenant', 'prev-tenant')
-        Cronitor.add_breadcrumb('prev-crumb')
+        Monitorio.set_user(id: 'prev-user')
+        Monitorio.set_tag('tenant', 'prev-tenant')
+        Monitorio.add_breadcrumb('prev-crumb')
         :yielded
       end
       expect(result).to eq(:yielded)
@@ -445,14 +451,14 @@ RSpec.describe 'Cronitor framework integrations' do
       # tag and without a series tag that no ping has
       expect do
         middleware.call(nil, job_payload, 'critical') do
-          prev = Cronitor::Capture.bind_job('BillingWorker', nil, nil)
+          prev = Monitorio::Capture.bind_job('BillingWorker', nil, nil)
           begin
             raise RuntimeError, 'monitored boom'
           rescue StandardError => e
-            Cronitor.capture_job_exception(e, 'BillingWorker', nil, nil, nil)
+            Monitorio.capture_job_exception(e, 'BillingWorker', nil, nil, nil)
             raise
           ensure
-            Cronitor::Capture.unbind_job(prev)
+            Monitorio::Capture.unbind_job(prev)
           end
         end
       end.to raise_error(RuntimeError, 'monitored boom')
@@ -467,10 +473,10 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'steps aside for a subclass in the live chain and tolerates 3.10 ping overrides without series' do
-      Cronitor.api_key = 'api_key_123'
+      Monitorio.api_key = 'api_key_123'
       ping_calls = []
 
-      subclass = Class.new(Cronitor::Sidekiq::ServerMiddleware) do
+      subclass = Class.new(Monitorio::Sidekiq::ServerMiddleware) do
         define_method(:ping) do |job_payload:, state:, message: nil|
           ping_calls << [job_payload['class'], state, message]
         end
@@ -478,7 +484,7 @@ RSpec.describe 'Cronitor framework integrations' do
       end
 
       entry_struct = Struct.new(:klass)
-      chain = double('Chain', entries: [entry_struct.new(Cronitor::Sidekiq::ServerMiddleware),
+      chain = double('Chain', entries: [entry_struct.new(Monitorio::Sidekiq::ServerMiddleware),
                                         entry_struct.new(subclass)])
       fake_cfg = double('SidekiqConfig', server_middleware: chain)
       fake_sidekiq = Module.new
@@ -502,7 +508,7 @@ RSpec.describe 'Cronitor framework integrations' do
       fake_sidekiq.define_singleton_method(:default_configuration) { fake_cfg }
       stub_const('Sidekiq', fake_sidekiq)
 
-      50.times { expect(Cronitor::Sidekiq.middleware_registered?).to be(false) }
+      50.times { expect(Monitorio::Sidekiq.middleware_registered?).to be(false) }
       expect(config_blocks).to be_empty
     end
   end
@@ -513,7 +519,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     def middleware
-      Cronitor::Sidekiq::ServerMiddleware.new
+      Monitorio::Sidekiq::ServerMiddleware.new
     end
 
     let(:chain) do
@@ -542,12 +548,12 @@ RSpec.describe 'Cronitor framework integrations' do
       stub_const('Sidekiq', fake_sidekiq)
 
       calls = ping_calls
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) do |monitor, params|
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) do |monitor, params|
         calls << [monitor.key, params[:state]]
         true
       end
-      Cronitor.api_key = 'api_key_123'
-      Cronitor.ingest_key = nil
+      Monitorio.api_key = 'api_key_123'
+      Monitorio.ingest_key = nil
     end
 
     def run_two_jobs(payload = job_payload)
@@ -559,8 +565,8 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends pings and no events from the middleware that registered itself' do
-      Cronitor::Sidekiq.install!
-      expect(chain.entries.map(&:klass)).to eq([Cronitor::Sidekiq::ServerMiddleware])
+      Monitorio::Sidekiq.install!
+      expect(chain.entries.map(&:klass)).to eq([Monitorio::Sidekiq::ServerMiddleware])
 
       expect(run_two_jobs).to eq(:ok)
 
@@ -571,8 +577,8 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends no pings with auto_discover_sidekiq = false, except for a worker with cronitor_enabled' do
-      Cronitor.auto_discover_sidekiq = false
-      Cronitor::Sidekiq.install!
+      Monitorio.auto_discover_sidekiq = false
+      Monitorio::Sidekiq.install!
 
       expect(run_two_jobs).to eq(:ok)
       expect(ping_calls).to be_empty
@@ -584,16 +590,16 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends no pings for a worker with cronitor_disabled' do
-      Cronitor::Sidekiq.install!
+      Monitorio::Sidekiq.install!
 
       expect(run_two_jobs(job_payload.merge('cronitor_disabled' => true))).to eq(:ok)
 
       expect(ping_calls).to be_empty
     end
 
-    it 'does not put the middleware in the chain with Cronitor::Sidekiq.auto_enable = false' do
-      Cronitor::Sidekiq.auto_enable = false
-      Cronitor::Sidekiq.install!
+    it 'does not put the middleware in the chain with Monitorio::Sidekiq.auto_enable = false' do
+      Monitorio::Sidekiq.auto_enable = false
+      Monitorio::Sidekiq.install!
 
       expect(chain.entries).to be_empty
     end
@@ -604,8 +610,8 @@ RSpec.describe 'Cronitor framework integrations' do
       legacy_module.const_set(:ServerMiddleware, legacy)
       Sidekiq.const_set(:Cronitor, legacy_module)
       chain.add(legacy)
-      Cronitor::Sidekiq.install!
-      expect(chain.entries.map(&:klass)).to eq([legacy, Cronitor::Sidekiq::ServerMiddleware])
+      Monitorio::Sidekiq.install!
+      expect(chain.entries.map(&:klass)).to eq([legacy, Monitorio::Sidekiq::ServerMiddleware])
 
       expect(run_two_jobs).to eq(:ok)
 
@@ -613,8 +619,8 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends pings as soon as an ingest key is set' do
-      Cronitor::Sidekiq.install!
-      Cronitor.ingest_key = 'ing_test_integrations'
+      Monitorio::Sidekiq.install!
+      Monitorio.ingest_key = 'ing_test_integrations'
 
       middleware.call(nil, job_payload, 'critical') { :ok }
 
@@ -622,8 +628,8 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends pings when the application adds the middleware itself' do
-      Cronitor::Sidekiq.install!
-      chain.add(Cronitor::Sidekiq::ServerMiddleware)
+      Monitorio::Sidekiq.install!
+      chain.add(Monitorio::Sidekiq::ServerMiddleware)
 
       middleware.call(nil, job_payload, 'critical') { :ok }
       expect do
@@ -637,8 +643,8 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends pings from a subclass that the application adds' do
-      subclass = Class.new(Cronitor::Sidekiq::ServerMiddleware)
-      Cronitor::Sidekiq.install!
+      subclass = Class.new(Monitorio::Sidekiq::ServerMiddleware)
+      Monitorio::Sidekiq.install!
       chain.add(subclass)
 
       subclass.new.call(nil, job_payload, 'critical') { :ok }
@@ -647,7 +653,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
-  describe 'ActiveJob integration and Cronitor::ActiveJob concern' do
+  describe 'ActiveJob integration and Monitorio::ActiveJob concern' do
     let(:base_job_class) do
       Class.new do
         def self.around_perform(method_name)
@@ -688,22 +694,22 @@ RSpec.describe 'Cronitor framework integrations' do
         define_singleton_method(:set_callback) { |*args, **options| calls << [args, options] }
       end
 
-      2.times { Cronitor::ActiveJob.install!(job_class) }
+      2.times { Monitorio::ActiveJob.install!(job_class) }
 
-      expect(calls).to eq([[%i[perform around cronitor_refresh_active_job_context], { prepend: true }]])
+      expect(calls).to eq([[%i[perform around monitorio_refresh_active_job_context], { prepend: true }]])
     end
 
     it 'removes secrets from the message of the fail ping' do
-      Cronitor.api_key = 'api_key_123'
+      Monitorio.api_key = 'api_key_123'
       ping_calls = []
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
-      Cronitor::ActiveJob.install!(base_job_class)
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
+      Monitorio::ActiveJob.install!(base_job_class)
       job = Class.new(base_job_class) do
         def self.name
           'ExportJob'
         end
 
-        include Cronitor::ActiveJob
+        include Monitorio::ActiveJob
 
         def perform
           raise 'upload to https://bucket:s3pass88@files.internal/x failed, token=tok_abc123'
@@ -717,21 +723,21 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'matches cronitor_activejob concern behavior for pings, custom key, disabled flag, and monitor/series tags' do
-      Cronitor.api_key = 'api_key_123'
+      Monitorio.api_key = 'api_key_123'
       ping_calls = []
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) do |monitor, params|
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) do |monitor, params|
         ping_calls << [monitor.key, params]
         true
       end
 
-      Cronitor::ActiveJob.install!(base_job_class)
+      Monitorio::ActiveJob.install!(base_job_class)
 
       monitored_job = Class.new(base_job_class) do
         def self.name
           'InvoiceJob'
         end
 
-        include Cronitor::ActiveJob
+        include Monitorio::ActiveJob
         cronitor_key 'invoice-job'
 
         def perform(should_fail, _payload)
@@ -741,8 +747,9 @@ RSpec.describe 'Cronitor framework integrations' do
         end
       end
 
+      expect(monitored_job.monitorio_job_key).to eq('invoice-job')
       expect(monitored_job.cronitor_job_key).to eq('invoice-job')
-      expect(monitored_job.cronitor_disabled?).to be(false)
+      expect(monitored_job.monitorio_disabled?).to be(false)
 
       expect(monitored_job.new(false, { 'password' => 'secret' }).perform_now).to eq(:sent)
       expect(ping_calls.map { |k, p| [k, p[:state]] }).to eq([%w[invoice-job run], %w[invoice-job complete]])
@@ -767,7 +774,7 @@ RSpec.describe 'Cronitor framework integrations' do
           'DisabledJob'
         end
 
-        include Cronitor::ActiveJob
+        include Monitorio::ActiveJob
         cronitor_disabled true
 
         def perform
@@ -786,9 +793,9 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(captured_events.last['tags']).not_to have_key('cronitor.monitor')
     end
 
-    it 'skips duplicate capture when running inside Cronitor::Sidekiq' do
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
-      Cronitor::ActiveJob.install!(base_job_class)
+    it 'skips duplicate capture when running inside Monitorio::Sidekiq' do
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping).and_return(true)
+      Monitorio::ActiveJob.install!(base_job_class)
 
       plain_job = Class.new(base_job_class) do
         def self.name
@@ -800,7 +807,7 @@ RSpec.describe 'Cronitor framework integrations' do
         end
       end
 
-      middleware = Cronitor::Sidekiq::ServerMiddleware.new
+      middleware = Monitorio::Sidekiq::ServerMiddleware.new
       payload = {
         'class' => 'ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper',
         'wrapped' => 'SyncInventoryJob',
@@ -821,16 +828,16 @@ RSpec.describe 'Cronitor framework integrations' do
       )
     end
 
-    it 'still sends monitor pings when Cronitor::ActiveJob is included through another concern' do
-      Cronitor.api_key = 'api_key_123'
+    it 'still sends monitor pings when Monitorio::ActiveJob is included through another concern' do
+      Monitorio.api_key = 'api_key_123'
       ping_calls = []
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) do |monitor, params|
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) do |monitor, params|
         ping_calls << [monitor.key, params[:state]]
         true
       end
 
       wrapper_concern = Module.new do
-        include Cronitor::ActiveJob
+        include Monitorio::ActiveJob
       end
 
       via_concern_job = Class.new(base_job_class) do
@@ -872,7 +879,7 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(event['exception']['values'].last['mechanism']).to eq('type' => 'rake', 'handled' => false)
       expect(flushed).not_to be_empty
 
-      Cronitor::Capture.capture_atexit_exception(err)
+      Monitorio::Capture.capture_atexit_exception(err)
       expect(captured_events.length).to eq(1)
     end
   end
@@ -938,10 +945,10 @@ RSpec.describe 'Cronitor framework integrations' do
 
     it 'marks every exception of the cause chain as captured' do
       wrapper = wrapped_view_error
-      Cronitor::Capture._capture_exception(wrapper, mechanism: 'rails', handled: false)
+      Monitorio::Capture._capture_exception(wrapper, mechanism: 'rails', handled: false)
 
-      expect(Cronitor::Capture.captured?(wrapper)).to be(true)
-      expect(Cronitor::Capture.captured?(wrapper.cause)).to be(true)
+      expect(Monitorio::Capture.captured?(wrapper)).to be(true)
+      expect(Monitorio::Capture.captured?(wrapper.cause)).to be(true)
     end
 
     it 'sends one event when Rails hands over the wrapper first and the unwrapped cause later' do
@@ -950,13 +957,13 @@ RSpec.describe 'Cronitor framework integrations' do
         env['action_dispatch.exception'] = wrapper.cause
         [500, { 'content-type' => 'text/html' }, ['error page']]
       end
-      interceptor = Cronitor::Rails::RescuedExceptionInterceptor.new(->(_env) { raise wrapper })
+      interceptor = Monitorio::Rails::RescuedExceptionInterceptor.new(->(_env) { raise wrapper })
       show_exceptions = lambda do |env|
         interceptor.call(env)
       rescue IOError
         inner_app.call(env)
       end
-      app = Cronitor::Rails::CaptureExceptions.new(show_exceptions)
+      app = Monitorio::Rails::CaptureExceptions.new(show_exceptions)
 
       status, = app.call(Rack::MockRequest.env_for('/orders/1'))
 
@@ -976,14 +983,14 @@ RSpec.describe 'Cronitor framework integrations' do
       rescue ActionView::Template::Error => e
         e
       end
-      interceptor = Cronitor::Rails::RescuedExceptionInterceptor.new(->(_env) { raise wrapper })
+      interceptor = Monitorio::Rails::RescuedExceptionInterceptor.new(->(_env) { raise wrapper })
 
       expect { interceptor.call(Rack::MockRequest.env_for('/orders/1')) }.to raise_error(wrapper.class)
       expect(captured_events.map { |event| event['exception']['values'].map { |v| v['type'] } }).to eq([['KeyError']])
-      expect(Cronitor::Capture.captured?(wrapper)).to be(true)
+      expect(Monitorio::Capture.captured?(wrapper)).to be(true)
 
-      Cronitor::Rails::ErrorSubscriber.new.report(wrapper, handled: false, severity: :error, context: {})
-      Cronitor::Rails::ErrorSubscriber.new.report(wrapper.cause, handled: false, severity: :error, context: {})
+      Monitorio::Rails::ErrorSubscriber.new.report(wrapper, handled: false, severity: :error, context: {})
+      Monitorio::Rails::ErrorSubscriber.new.report(wrapper.cause, handled: false, severity: :error, context: {})
       expect { interceptor.call(Rack::MockRequest.env_for('/orders/1')) }.to raise_error(wrapper.class)
       expect(captured_events.length).to eq(1)
     end
@@ -991,7 +998,7 @@ RSpec.describe 'Cronitor framework integrations' do
 
   describe 'Rails ErrorSubscriber' do
     it 'reports handled errors with severity and context, skips active_support noise, and respects opt-out' do
-      subscriber = Cronitor::Rails::ErrorSubscriber.new
+      subscriber = Monitorio::Rails::ErrorSubscriber.new
       err = StandardError.new('cache miss fallback')
 
       subscriber.report(err, handled: true, severity: :warning, context: { order_id: 7, token: 'xyz' },
@@ -1013,13 +1020,13 @@ RSpec.describe 'Cronitor framework integrations' do
       expect(captured_events.length).to eq(1)
 
       # Opt-out disables reporting
-      Cronitor.rails_error_subscriber = false
+      Monitorio.rails_error_subscriber = false
       subscriber.report(StandardError.new('ignored'), handled: true, severity: :error, context: {})
       expect(captured_events.length).to eq(1)
     end
 
     it 'excludes Sidekiq control-flow exceptions by name' do
-      subscriber = Cronitor::Rails::ErrorSubscriber.new
+      subscriber = Monitorio::Rails::ErrorSubscriber.new
       handled_cls = Class.new(StandardError)
       skip_cls = Class.new(StandardError)
       stub_const('Sidekiq::JobRetry::Handled', handled_cls)
@@ -1042,7 +1049,7 @@ RSpec.describe 'Cronitor framework integrations' do
       stub_const('ActionView::Template::Error', template_err_cls)
 
       # Without ActionDispatch::ExceptionWrapper, RecordNotFound is not excluded by default
-      expect(Cronitor.excluded_exception?(not_found_cls.new('missing'))).to be(false)
+      expect(Monitorio.excluded_exception?(not_found_cls.new('missing'))).to be(false)
 
       wrapper = Module.new do
         def self.status_code_for_exception(name)
@@ -1070,20 +1077,20 @@ RSpec.describe 'Cronitor framework integrations' do
       wrapped_gone = wrap_error.call(gone_cls, payment_failed_cls)
       wrapped_notfound = wrap_error.call(not_found_cls, payment_failed_cls)
 
-      expect(Cronitor.excluded_exception?(view_404, check_rails_status: true)).to be(true)
-      expect(Cronitor.excluded_exception?(wrapped_gone, check_rails_status: true)).to be(false)
-      expect(Cronitor.excluded_exception?(wrapped_notfound, check_rails_status: true)).to be(false)
+      expect(Monitorio.excluded_exception?(view_404, check_rails_status: true)).to be(true)
+      expect(Monitorio.excluded_exception?(wrapped_gone, check_rails_status: true)).to be(false)
+      expect(Monitorio.excluded_exception?(wrapped_notfound, check_rails_status: true)).to be(false)
 
-      Cronitor.excluded_exceptions = Cronitor::DEFAULT_EXCLUDED_EXCEPTIONS + ['ActiveRecord::RecordNotFound']
-      expect(Cronitor.excluded_exception?(wrapped_notfound, check_rails_status: true)).to be(false)
-      expect(Cronitor.excluded_exception?(wrapped_notfound, check_rails_status: false)).to be(false)
-      expect(Cronitor.excluded_exception?(not_found_cls.new('missing'), check_rails_status: false)).to be(true)
+      Monitorio.excluded_exceptions = Monitorio::DEFAULT_EXCLUDED_EXCEPTIONS + ['ActiveRecord::RecordNotFound']
+      expect(Monitorio.excluded_exception?(wrapped_notfound, check_rails_status: true)).to be(false)
+      expect(Monitorio.excluded_exception?(wrapped_notfound, check_rails_status: false)).to be(false)
+      expect(Monitorio.excluded_exception?(not_found_cls.new('missing'), check_rails_status: false)).to be(true)
 
-      subscriber = Cronitor::Rails::ErrorSubscriber.new
+      subscriber = Monitorio::Rails::ErrorSubscriber.new
       subscriber.report(view_404, handled: false, severity: :error, context: {})
       expect(captured_events).to be_empty
 
-      interceptor = Cronitor::Rails::RescuedExceptionInterceptor.new(->(_env) { raise view_404 })
+      interceptor = Monitorio::Rails::RescuedExceptionInterceptor.new(->(_env) { raise view_404 })
       expect { interceptor.call({}) }.to raise_error(template_err_cls)
       expect(captured_events).to be_empty
 
@@ -1095,16 +1102,16 @@ RSpec.describe 'Cronitor framework integrations' do
 
   describe 'Logger breadcrumbs for long messages' do
     let(:app_logger) { Logger.new(StringIO.new) }
-    let(:limit) { Cronitor::Scope::MAX_BREADCRUMB_MESSAGE_BYTES }
+    let(:limit) { Monitorio::Scope::MAX_BREADCRUMB_MESSAGE_BYTES }
 
     def last_crumb_message
-      Cronitor.capture_message('probe')
+      Monitorio.capture_message('probe')
       captured_events.last['breadcrumbs']['values'].last['message']
     end
 
     it 'cuts the message near the breadcrumb limit before it scrubs' do
       scrubbed_bytes = nil
-      allow(Cronitor::Filtering).to receive(:scrub_log_message).and_wrap_original do |original, text|
+      allow(Monitorio::Filtering).to receive(:scrub_log_message).and_wrap_original do |original, text|
         scrubbed_bytes = text.bytesize
         original.call(text)
       end
@@ -1138,7 +1145,7 @@ RSpec.describe 'Cronitor framework integrations' do
       pairs = Array.new(60_000) { |i| %("id":#{i},"name":"customer #{i}") }.join(',')
       text = "API response: {#{pairs}}"
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      scrubbed = Cronitor::Filtering.scrub_log_message(text)
+      scrubbed = Monitorio::Filtering.scrub_log_message(text)
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
       expect(scrubbed).to eq(text)
@@ -1174,20 +1181,20 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     def sidekiq_context
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping).and_return(true)
-      middleware = Cronitor::Sidekiq::ServerMiddleware.new
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping).and_return(true)
+      middleware = Monitorio::Sidekiq::ServerMiddleware.new
       expect { middleware.call(nil, sidekiq_payload, 'default') { raise 'smtp down' } }.to raise_error('smtp down')
       captured_events.last['contexts']['sidekiq']
     end
 
     def active_job_context
-      Cronitor::ActiveJob.install!(job_class)
+      Monitorio::ActiveJob.install!(job_class)
       expect { job_class.new('ada@example.com', 7, { 'plan' => 'pro' }, nil).perform_now }.to raise_error('mail failed')
       captured_events.last['contexts']['active_job']
     end
 
     def rack_request
-      app = Cronitor::Rack::CaptureExceptions.new(->(env) { raise "boom #{env['rack.input'].read.bytesize}" })
+      app = Monitorio::Rack::CaptureExceptions.new(->(env) { raise "boom #{env['rack.input'].read.bytesize}" })
       env = Rack::MockRequest.env_for('/signup', method: 'POST', 'CONTENT_TYPE' => 'application/json',
                                                  input: JSON.generate(email: 'ada@example.com', password: 'pw'))
       expect { app.call(env) }.to raise_error(RuntimeError, 'boom 43')
@@ -1203,7 +1210,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends filtered Sidekiq job arguments with send_default_pii' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
       context = sidekiq_context
 
       expect(context).not_to have_key('arg_types')
@@ -1219,7 +1226,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends filtered ActiveJob arguments with send_default_pii' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
       context = active_job_context
 
       expect(context).not_to have_key('argument_types')
@@ -1228,7 +1235,7 @@ RSpec.describe 'Cronitor framework integrations' do
 
     it 'sends only the types of the arguments of a job object in a Rails error context by default' do
       job = job_class.new('ada@example.com', { 'plan' => 'pro' })
-      summary = Cronitor::Filtering.filter_context({ 'job' => job })['job']
+      summary = Monitorio::Filtering.filter_context({ 'job' => job })['job']
 
       expect(summary).to include('job_class' => 'MailJob', 'argument_types' => %w[String Hash(1)])
       expect(summary).not_to have_key('arguments')
@@ -1242,14 +1249,14 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'sends the filtered request body with send_default_pii' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
 
       expect(rack_request['data']).to eq('email' => 'ada@example.com', 'password' => '[Filtered]')
     end
 
     it 'removes the hash of a Rails "Parameters:" log line by default' do
       Logger.new(StringIO.new).info('  Parameters: {"email"=>"ada@example.com", "page"=>"2"}')
-      Cronitor.capture_message('probe')
+      Monitorio.capture_message('probe')
 
       expect(captured_events.last['breadcrumbs']['values'].last['message']).to eq('Parameters: [Filtered]')
     end
@@ -1259,7 +1266,7 @@ RSpec.describe 'Cronitor framework integrations' do
     let(:app_logger) { Logger.new(StringIO.new) }
 
     def crumb_messages
-      Cronitor.capture_message('probe')
+      Monitorio.capture_message('probe')
       captured_events.last['breadcrumbs']['values'].map { |crumb| crumb['message'] }
     end
 
@@ -1270,7 +1277,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'removes secrets and keeps the client IP when send_default_pii is true' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
       log_request_lines
 
       text = crumb_messages.join("\n")
@@ -1303,25 +1310,25 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'keeps the names and replaces every value of a query string' do
-      expect(Cronitor::Filtering.filter_query_string(query)).to eq(masked)
-      expect(Cronitor::Filtering.filter_path("/orders?#{query}")).to eq("/orders?#{masked}")
-      expect(Cronitor::Filtering.filter_url("https://shop.example.com/orders?#{query}#frag"))
+      expect(Monitorio::Filtering.filter_query_string(query)).to eq(masked)
+      expect(Monitorio::Filtering.filter_path("/orders?#{query}")).to eq("/orders?#{masked}")
+      expect(Monitorio::Filtering.filter_url("https://shop.example.com/orders?#{query}#frag"))
         .to eq("https://shop.example.com/orders?#{masked}")
-      expect(Cronitor::Filtering.filter_query_string('flag')).to eq('flag')
-      expect(Cronitor::Filtering.filter_query_string('')).to be_nil
+      expect(Monitorio::Filtering.filter_query_string('flag')).to eq('flag')
+      expect(Monitorio::Filtering.filter_query_string('')).to be_nil
     end
 
     it 'keeps the values with send_default_pii on, except those of sensitive names' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
 
-      expect(Cronitor::Filtering.filter_query_string('email=jane%40example.test&page=2&token=tokvalue1&flag'))
+      expect(Monitorio::Filtering.filter_query_string('email=jane%40example.test&page=2&token=tokvalue1&flag'))
         .to eq('email=jane@example.test&page=2&token=[Filtered]&flag')
     end
 
     it 'sends no query value of the request in request.query_string, a header URL or a Rails breadcrumb' do
-      app = Cronitor::Rack::CaptureExceptions.new(lambda do |_env|
+      app = Monitorio::Rack::CaptureExceptions.new(lambda do |_env|
         app_logger.info(%(Started GET "/orders?#{query}" for 203.0.113.9 at 2026-01-01 10:00:00 +0000))
-        Cronitor::Rails::Notifications.send(
+        Monitorio::Rails::Notifications.send(
           :record_event, 'process_action.action_controller', Time.now,
           { controller: 'OrdersController', action: 'index', status: 500, method: 'GET', path: "/orders?#{query}" }
         )
@@ -1361,12 +1368,12 @@ RSpec.describe 'Cronitor framework integrations' do
       end
 
       [false, true].each do |pii|
-        Cronitor.send_default_pii = pii
-        Cronitor::Scope.reset!
+        Monitorio.send_default_pii = pii
+        Monitorio::Scope.reset!
         Net::HTTP.start('127.0.0.1', server.addr[1]) do |http|
           http.request(Net::HTTP::Get.new('/v1/users?email=jane%40example.test&token=tokvalue1'))
         end
-        Cronitor.capture_message('probe')
+        Monitorio.capture_message('probe')
 
         crumb = captured_events.last['breadcrumbs']['values'].last
         expect(crumb['data']).to eq('method' => 'GET', 'url' => "http://127.0.0.1:#{server.addr[1]}/v1/users",
@@ -1382,7 +1389,7 @@ RSpec.describe 'Cronitor framework integrations' do
       hostile = ['Started GET "' * 8_000, %(Started GET "/x?#{'a=1&' * 25_000}), %(Started GET "/x?#{'?' * 100_000}" for 1.2.3.4),
                  "Started #{'A ' * 50_000}", "Started GET #{'"' * 100_000}"]
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      hostile.each { |text| Cronitor::Filtering.scrub_log_message(text, pii: false) }
+      hostile.each { |text| Monitorio::Filtering.scrub_log_message(text, pii: false) }
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
       expect(hostile.map(&:bytesize).min).to be >= 100_000
@@ -1394,12 +1401,12 @@ RSpec.describe 'Cronitor framework integrations' do
     let(:app_logger) { Logger.new(StringIO.new) }
 
     def crumb_messages
-      Cronitor.capture_message('probe')
+      Monitorio.capture_message('probe')
       captured_events.last['breadcrumbs']['values'].map { |crumb| crumb['message'] }
     end
 
     def mask(text)
-      Cronitor::Filtering.scrub_log_message(text, pii: false)
+      Monitorio::Filtering.scrub_log_message(text, pii: false)
     end
 
     it 'replaces e-mail and IP addresses of a log line when send_default_pii is false' do
@@ -1413,17 +1420,17 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'keeps e-mail and IP addresses of a log line when send_default_pii is true' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
       app_logger.info('Welcome mail sent to jane.doe@mail.example.test from 203.0.113.9 and fe80::1')
 
       expect(crumb_messages).to eq(['Welcome mail sent to jane.doe@mail.example.test from 203.0.113.9 and fe80::1'])
     end
 
     it 'does not change exception values, message text, tags, extra or the user' do
-      Cronitor.set_user(email: 'jane@mail.example.test', ip_address: '203.0.113.9')
-      Cronitor.set_tag('peer', '203.0.113.9')
-      Cronitor.capture_message('mail to jane@mail.example.test from 203.0.113.9', extra: { peer: 'fe80::1' })
-      Cronitor.capture_exception(RuntimeError.new('no route to 203.0.113.9 for jane@mail.example.test'))
+      Monitorio.set_user(email: 'jane@mail.example.test', ip_address: '203.0.113.9')
+      Monitorio.set_tag('peer', '203.0.113.9')
+      Monitorio.capture_message('mail to jane@mail.example.test from 203.0.113.9', extra: { peer: 'fe80::1' })
+      Monitorio.capture_exception(RuntimeError.new('no route to 203.0.113.9 for jane@mail.example.test'))
 
       message, error = captured_events.last(2)
       expect(message['message']['formatted']).to eq('mail to jane@mail.example.test from 203.0.113.9')
@@ -1444,7 +1451,7 @@ RSpec.describe 'Cronitor framework integrations' do
 
     it 'keeps text that only looks like an address' do
       kept = ['at 12:34:56 the job Foo::Bar ran', 'ActiveRecord::Base and Dead::Beef and ::Kernel', 'version 1.2.3 of v1.2.3.4',
-              'user@ and @host and user@host alone', 'section 1.2.3.4.5', 'x::1x and a1::Bar and Cronitor::A1 and Dead::Beef::Cafe',
+              'user@ and @host and user@host alone', 'section 1.2.3.4.5', 'x::1x and a1::Bar and Monitorio::A1 and Dead::Beef::Cafe',
               'undefined method `name\' for nil:NilClass', '#<Order:0x00007f8a1c0e id: 12>', '12:34:56:78 and aa:bb:cc:dd:ee:ff']
       kept.each { |text| expect(mask(text)).to eq(text) }
     end
@@ -1469,20 +1476,20 @@ RSpec.describe 'Cronitor framework integrations' do
 
   describe 'literals in the SQL text of a Rails breadcrumb' do
     def mask(sql)
-      Cronitor::Filtering.mask_sql_literals(sql)
+      Monitorio::Filtering.mask_sql_literals(sql)
     end
 
     def sql_crumb(sql)
-      Cronitor::Rails::Notifications.send(:record_event, 'sql.active_record', Time.now, { name: 'User Load', sql: sql })
-      Cronitor.capture_message('probe')
+      Monitorio::Rails::Notifications.send(:record_event, 'sql.active_record', Time.now, { name: 'User Load', sql: sql })
+      Monitorio.capture_message('probe')
       captured_events.last['breadcrumbs']['values'].last
     end
 
     it 'sends the SQL text with ? in place of string and numeric literals, with both settings' do
       sql = %q(SELECT "users".* FROM "users" WHERE email = 'jane@mail.example.test' AND age > 41 AND "users"."id" = $1 LIMIT 10)
       [false, true].each do |pii|
-        Cronitor.send_default_pii = pii
-        Cronitor::Scope.reset!
+        Monitorio.send_default_pii = pii
+        Monitorio::Scope.reset!
 
         expect(sql_crumb(sql)['data']).to eq(
           'name' => 'User Load',
@@ -1546,17 +1553,17 @@ RSpec.describe 'Cronitor framework integrations' do
     end
   end
 
-  describe 'secrets in the message of a fail ping of Cronitor.job' do
+  describe 'secrets in the message of a fail ping of Monitorio.job' do
     let(:ping_calls) { [] }
 
     before do
-      Cronitor.api_key = 'api_key_123'
+      Monitorio.api_key = 'api_key_123'
       calls = ping_calls
-      allow_any_instance_of(Cronitor::Monitor).to receive(:ping) { |_m, params| calls << params }
+      allow_any_instance_of(Monitorio::Monitor).to receive(:ping) { |_m, params| calls << params }
     end
 
     def fail_message(text)
-      expect { Cronitor.job('nightly-export') { raise text } }.to raise_error(RuntimeError, text)
+      expect { Monitorio.job('nightly-export') { raise text } }.to raise_error(RuntimeError, text)
       expect(ping_calls.map { |params| params[:state] }).to eq(%w[run fail])
       ping_calls.last[:message]
     end
@@ -1594,13 +1601,13 @@ RSpec.describe 'Cronitor framework integrations' do
 
     it 'removes secrets from a log line, an exception value and a message' do
       text = broken('password=hunter2 https://app:dbpass55@db.internal/x for jane@mail.example.test')
-      Cronitor.capture_message(text)
-      Cronitor.capture_exception(RuntimeError.new(text))
+      Monitorio.capture_message(text)
+      Monitorio.capture_exception(RuntimeError.new(text))
 
       message, error = captured_events.last(2)
       sent = [message['message']['formatted'], error['exception']['values'].first['value'],
-              Cronitor::Filtering.scrub_ping_message(text), Cronitor::Filtering.scrub_log_message(text, pii: true),
-              Cronitor::Filtering.scrub_log_message(text, pii: false)]
+              Monitorio::Filtering.scrub_ping_message(text), Monitorio::Filtering.scrub_log_message(text, pii: true),
+              Monitorio::Filtering.scrub_log_message(text, pii: false)]
       sent.each do |value|
         expect(value).not_to match(/hunter2|dbpass55/)
         expect(value).to include('password=[Filtered] https://[Filtered]@db.internal/x')
@@ -1611,8 +1618,8 @@ RSpec.describe 'Cronitor framework integrations' do
     it 'keeps a text of bytes as it was when it has no secret' do
       bytes = "caf\xC3\xA9 \xFF ok".b
 
-      expect(Cronitor::Filtering.scrub_text(bytes)).to eq(bytes)
-      expect(Cronitor::Filtering.scrub_text(broken('ok'))).to eq('bad � byte ok')
+      expect(Monitorio::Filtering.scrub_text(bytes)).to eq(bytes)
+      expect(Monitorio::Filtering.scrub_text(broken('ok'))).to eq('bad � byte ok')
     end
   end
 
@@ -1620,36 +1627,36 @@ RSpec.describe 'Cronitor framework integrations' do
     let(:app_logger) { Logger.new(StringIO.new) }
 
     it 'filters code, otp and pin as parameter names of a query string' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
 
-      expect(Cronitor::Filtering.filter_query_string('code=oauthcode123&state=xyz&otp=654321&pin=9999&page=2'))
+      expect(Monitorio::Filtering.filter_query_string('code=oauthcode123&state=xyz&otp=654321&pin=9999&page=2'))
         .to eq('code=[Filtered]&state=xyz&otp=[Filtered]&pin=[Filtered]&page=2')
-      expect(Cronitor::Filtering.filter_query_string('CODE=oauthcode123&oauth[code]=nested456'))
+      expect(Monitorio::Filtering.filter_query_string('CODE=oauthcode123&oauth[code]=nested456'))
         .to eq('CODE=[Filtered]&oauth[code]=[Filtered]')
-      expect(Cronitor::Filtering.filter_query_string('code=%ZZbroken&code=again'))
+      expect(Monitorio::Filtering.filter_query_string('code=%ZZbroken&code=again'))
         .not_to match(/broken|again/)
-      expect(Cronitor::Filtering.filter_path('/oauth/callback?code=oauthcode123&page=2'))
+      expect(Monitorio::Filtering.filter_path('/oauth/callback?code=oauthcode123&page=2'))
         .to eq('/oauth/callback?code=[Filtered]&page=2')
-      expect(Cronitor::Filtering.filter_url('https://shop.example.com/cb?code=oauthcode123'))
+      expect(Monitorio::Filtering.filter_url('https://shop.example.com/cb?code=oauthcode123'))
         .to eq('https://shop.example.com/cb?code=[Filtered]')
     end
 
     it 'keeps parameters whose name only holds the word code' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
 
-      expect(Cronitor::Filtering.filter_query_string('status_code=500&zip_code=10115&country_code=DE&codes=a'))
+      expect(Monitorio::Filtering.filter_query_string('status_code=500&zip_code=10115&country_code=DE&codes=a'))
         .to eq('status_code=500&zip_code=10115&country_code=DE&codes=a')
     end
 
     it 'does not treat code as a sensitive key outside a query string' do
-      expect(Cronitor::Filtering.sensitive_key?('code')).to be(false)
-      expect(Cronitor::Filtering.filter_value({ 'code' => 'E42', 'error' => { 'code' => 500 } }))
+      expect(Monitorio::Filtering.sensitive_key?('code')).to be(false)
+      expect(Monitorio::Filtering.filter_value({ 'code' => 'E42', 'error' => { 'code' => 500 } }))
         .to eq('code' => 'E42', 'error' => { 'code' => 500 })
     end
 
     it 'filters the code in request.query_string' do
-      Cronitor.send_default_pii = true
-      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise 'callback failed' })
+      Monitorio.send_default_pii = true
+      app = Monitorio::Rack::CaptureExceptions.new(->(_env) { raise 'callback failed' })
       env = Rack::MockRequest.env_for('https://shop.example.com/oauth/callback?code=oauthcode123&page=2')
 
       expect { app.call(env) }.to raise_error(RuntimeError, 'callback failed')
@@ -1658,14 +1665,14 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'filters the code in the two Rails breadcrumbs of a request' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
       app_logger.info('Started GET "/oauth/callback?code=oauthcode123&page=2" for 203.0.113.9 at 2026-01-01 10:00:00 +0000')
-      Cronitor::Rails::Notifications.send(
+      Monitorio::Rails::Notifications.send(
         :record_event, 'process_action.action_controller', Time.now,
         { controller: 'OauthController', action: 'callback', status: 500, method: 'GET',
           path: '/oauth/callback?code=oauthcode123&page=2' }
       )
-      Cronitor.capture_message('probe')
+      Monitorio.capture_message('probe')
 
       crumbs = captured_events.last['breadcrumbs']['values']
       expect(JSON.generate(crumbs)).not_to include('oauthcode123')
@@ -1693,7 +1700,7 @@ RSpec.describe 'Cronitor framework integrations' do
         e
       end
 
-      Cronitor.capture_exception(error)
+      Monitorio.capture_exception(error)
 
       cause, raised = captured_events.first['exception']['values']
       expect(cause['value']).to eq('login failed password=[Filtered]')
@@ -1707,7 +1714,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'scrubs the text of a message' do
-      Cronitor.capture_message(secret_text)
+      Monitorio.capture_message(secret_text)
 
       formatted = captured_events.first['message']['formatted']
       expect(formatted).not_to match(secrets)
@@ -1716,21 +1723,21 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'scrubs with send_default_pii on, too' do
-      Cronitor.send_default_pii = true
+      Monitorio.send_default_pii = true
 
-      Cronitor.capture_message(secret_text)
-      Cronitor.capture_exception(RuntimeError.new(secret_text))
+      Monitorio.capture_message(secret_text)
+      Monitorio.capture_exception(RuntimeError.new(secret_text))
 
       expect(captured_events.first['message']['formatted']).not_to match(secrets)
       expect(captured_events.last['exception']['values'].last['value']).not_to match(secrets)
     end
 
     it 'removes a secret that crosses the length limit of the text' do
-      limit = Cronitor::Capture::MAX_VALUE_LENGTH
+      limit = Monitorio::Capture::MAX_VALUE_LENGTH
       text = "#{'x' * (limit - 20)} https://deploy:s3cr3tpass@db.internal/app #{'y' * 50_000}"
 
-      Cronitor.capture_message(text)
-      Cronitor.capture_exception(RuntimeError.new(text))
+      Monitorio.capture_message(text)
+      Monitorio.capture_exception(RuntimeError.new(text))
 
       [captured_events.first['message']['formatted'],
        captured_events.last['exception']['values'].last['value']].each do |sent|
@@ -1740,7 +1747,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'keeps text without a secret as it is' do
-      Cronitor.capture_message('Order 42 failed: Author: Jane Doe, 3 items, pinned: true, at 12:34:56')
+      Monitorio.capture_message('Order 42 failed: Author: Jane Doe, 3 items, pinned: true, at 12:34:56')
 
       expect(captured_events.first['message']['formatted'])
         .to eq('Order 42 failed: Author: Jane Doe, 3 items, pinned: true, at 12:34:56')
@@ -1754,9 +1761,9 @@ RSpec.describe 'Cronitor framework integrations' do
       ]
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       hostile.each do |text|
-        Cronitor::Filtering.scrub_text(text)
-        Cronitor.capture_message(text)
-        Cronitor.capture_exception(RuntimeError.new(text))
+        Monitorio::Filtering.scrub_text(text)
+        Monitorio.capture_message(text)
+        Monitorio.capture_exception(RuntimeError.new(text))
       end
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
@@ -1768,7 +1775,7 @@ RSpec.describe 'Cronitor framework integrations' do
 
   describe 'sensitive keys in tags, extra, contexts and breadcrumb data' do
     it 'filters values given to a capture call' do
-      Cronitor.capture_message(
+      Monitorio.capture_message(
         'charge failed',
         tags: { auth_token: 'tag-secret-1', note: 'tag-note' },
         extra: { password: 'extra-secret-2', note: 'extra-note', nested: { api_key: 'extra-secret-3', depth: [{ secret: 'extra-secret-4', ok: 1 }] } },
@@ -1787,13 +1794,13 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'filters values set on the scope and breadcrumb data' do
-      Cronitor.with_scope do |scope|
+      Monitorio.with_scope do |scope|
         scope.set_tag('session_token', 'tag-secret-1')
         scope.set_extra('credentials', { user: 'u', pass: 'extra-secret-2' })
         scope.set_context('gateway', { api_key: 'context-secret-3', region: 'eu' })
         scope.add_breadcrumb('charge', category: 'payment',
                                        data: { password: 'crumb-secret-4', amount: 12, card: { number: 'crumb-secret-5' } })
-        Cronitor.capture_exception(RuntimeError.new('charge failed'))
+        Monitorio.capture_exception(RuntimeError.new('charge failed'))
       end
 
       event = captured_events.first
@@ -1806,12 +1813,12 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'keeps the keys that the SDK sets itself and values of other types' do
-      Cronitor.add_breadcrumb(nil, type: 'http', category: 'net.http',
-                                   data: { method: 'GET', url: 'https://api.example.test/v1', status_code: 200 })
+      Monitorio.add_breadcrumb(nil, type: 'http', category: 'net.http',
+                                    data: { method: 'GET', url: 'https://api.example.test/v1', status_code: 200 })
       started = Time.at(0).utc
 
-      Cronitor.capture_message('kept', tags: { queue: 'default', code: 'E42' },
-                                       extra: { started: started, count: 3, ratio: 0.5, list: [1, 'two', nil], on: true })
+      Monitorio.capture_message('kept', tags: { queue: 'default', code: 'E42' },
+                                        extra: { started: started, count: 3, ratio: 0.5, list: [1, 'two', nil], on: true })
 
       event = captured_events.first
       expect(event['tags']).to include('queue' => 'default', 'code' => 'E42')
@@ -1821,7 +1828,7 @@ RSpec.describe 'Cronitor framework integrations' do
     end
 
     it 'does not change the user that the application sets' do
-      Cronitor.capture_message('user kept', user: { id: 7, token_hint: 'abc' })
+      Monitorio.capture_message('user kept', user: { id: 7, token_hint: 'abc' })
 
       expect(captured_events.first['user']).to eq('id' => 7, 'token_hint' => 'abc')
     end
@@ -1830,20 +1837,20 @@ RSpec.describe 'Cronitor framework integrations' do
       loop_hash = { name: 'outer', password: 'extra-secret-1' }
       loop_hash[:self] = loop_hash
 
-      expect(Cronitor.capture_message('cyclic', extra: { loop: loop_hash })).to be_a(String)
-      expect(JSON.generate(Cronitor::Ingest.send(:json_safe, captured_events.first['extra']))).not_to include('extra-secret-1')
+      expect(Monitorio.capture_message('cyclic', extra: { loop: loop_hash })).to be_a(String)
+      expect(JSON.generate(Monitorio::Ingest.send(:json_safe, captured_events.first['extra']))).not_to include('extra-secret-1')
     end
   end
 
   describe 'URLs in request headers' do
     def sent_headers(headers)
-      app = Cronitor::Rack::CaptureExceptions.new(->(_env) { raise 'header probe' })
+      app = Monitorio::Rack::CaptureExceptions.new(->(_env) { raise 'header probe' })
       env = Rack::MockRequest.env_for('https://shop.example.com/orders', headers)
       expect { app.call(env) }.to raise_error(RuntimeError, 'header probe')
       captured_events.last['request']['headers']
     end
 
-    before { Cronitor.send_default_pii = true }
+    before { Monitorio.send_default_pii = true }
 
     it 'filters an absolute URL in any header: userinfo, sensitive query values and the fragment' do
       headers = sent_headers(
@@ -1889,7 +1896,7 @@ RSpec.describe 'Cronitor framework integrations' do
 
   describe 'sensitive keys in structured data' do
     def filtered_keys(keys)
-      keys.select { |key| Cronitor::Filtering.sensitive_key?(key) }
+      keys.select { |key| Monitorio::Filtering.sensitive_key?(key) }
     end
 
     it 'keeps ordinary keys that only start with a sensitive word' do
@@ -1897,23 +1904,23 @@ RSpec.describe 'Cronitor framework integrations' do
                     pinterest_url cards cardinality salted crypto_currency authentication_method otpauth_url]
 
       expect(filtered_keys(ordinary)).to eq([])
-      expect(Cronitor::Filtering.filter_value({ 'post' => { 'author' => 'Ada', 'pinned' => true, 'cards' => [1, 2] } }))
+      expect(Monitorio::Filtering.filter_value({ 'post' => { 'author' => 'Ada', 'pinned' => true, 'cards' => [1, 2] } }))
         .to eq('post' => { 'author' => 'Ada', 'pinned' => true, 'cards' => [1, 2] })
     end
 
     it 'checks the patterns one time for each key' do
-      expect(Cronitor::LocalVariables).to receive(:sensitive_name?).with('X-Spec-Trace-Id').once.and_call_original
-      expect(Cronitor::LocalVariables).to receive(:sensitive_name?).with('X-Spec-Pin').once.and_call_original
+      expect(Monitorio::LocalVariables).to receive(:sensitive_name?).with('X-Spec-Trace-Id').once.and_call_original
+      expect(Monitorio::LocalVariables).to receive(:sensitive_name?).with('X-Spec-Pin').once.and_call_original
 
-      answers = Array.new(3) { %w[X-Spec-Trace-Id X-Spec-Pin].map { |key| Cronitor::Filtering.sensitive_key?(key) } }
+      answers = Array.new(3) { %w[X-Spec-Trace-Id X-Spec-Pin].map { |key| Monitorio::Filtering.sensitive_key?(key) } }
 
       expect(answers).to eq([[false, true]] * 3)
     end
 
     it 'keeps separate answers for keys in structured data and keys in text' do
-      expect(Cronitor::Filtering.sensitive_key?('pass')).to be(true)
-      expect(Cronitor::Filtering.sensitive_key?('pass', free_text: true)).to be(false)
-      expect(Cronitor::Filtering.sensitive_key?('pass')).to be(true)
+      expect(Monitorio::Filtering.sensitive_key?('pass')).to be(true)
+      expect(Monitorio::Filtering.sensitive_key?('pass', free_text: true)).to be(false)
+      expect(Monitorio::Filtering.sensitive_key?('pass')).to be(true)
     end
 
     it 'still filters keys that have a sensitive word as a complete segment' do
@@ -1929,19 +1936,19 @@ RSpec.describe 'Cronitor framework integrations' do
     it 'scrubs log lines idempotently without over-filtering prose, filters Bearer tokens, and keeps context objects readable' do
       require 'bigdecimal'
 
-      expect(Cronitor::Filtering.scrub_log_message('Login attempt password: hunter2 for user 5'))
+      expect(Monitorio::Filtering.scrub_log_message('Login attempt password: hunter2 for user 5'))
         .to eq('Login attempt password: [Filtered] for user 5')
-      expect(Cronitor::Filtering.scrub_log_message('Login attempt password: [Filtered] for user 5'))
+      expect(Monitorio::Filtering.scrub_log_message('Login attempt password: [Filtered] for user 5'))
         .to eq('Login attempt password: [Filtered] for user 5')
-      expect(Cronitor::Filtering.scrub_log_message('Parameters: {"password" => "[FILTERED]", "author" => "Jane"}',
-                                                   pii: true))
+      expect(Monitorio::Filtering.scrub_log_message('Parameters: {"password" => "[FILTERED]", "author" => "Jane"}',
+                                                    pii: true))
         .to eq('Parameters: {"password" => [Filtered], "author" => "Jane"}')
-      expect(Cronitor::Filtering.scrub_log_message('upstream call Authorization: Bearer abc.def.ghi'))
+      expect(Monitorio::Filtering.scrub_log_message('upstream call Authorization: Bearer abc.def.ghi'))
         .to eq('upstream call Authorization: [Filtered]')
-      expect(Cronitor::Filtering.scrub_log_message('Author: Jane Doe, Tests passed: 12, cardinality=5, pinned: true'))
+      expect(Monitorio::Filtering.scrub_log_message('Author: Jane Doe, Tests passed: 12, cardinality=5, pinned: true'))
         .to eq('Author: Jane Doe, Tests passed: 12, cardinality=5, pinned: true')
 
-      ctx = Cronitor::Filtering.filter_context({ amount: BigDecimal('12.50'), range: (1..5), secret: 's3cr3t' })
+      ctx = Monitorio::Filtering.filter_context({ amount: BigDecimal('12.50'), range: (1..5), secret: 's3cr3t' })
       expect(ctx['amount']).to eq(BigDecimal('12.50').inspect)
       expect(ctx['range']).to eq('1..5')
       expect(ctx['secret']).to eq('[Filtered]')
