@@ -33,6 +33,8 @@ jobs:
       # (gem "monitorio", Trusted publishers) and gives the job a key that expires.
       - name: Get RubyGems credentials
         uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+        with:
+          owner: '252882'
       - name: Build and push the gem
         run: |
           gem build monitorio.gemspec
