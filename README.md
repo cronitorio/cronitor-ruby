@@ -380,7 +380,7 @@ When `Rake` is loaded (in Rails via `rake_tasks` or standalone via `require 'mon
 
 Sidekiq monitoring and error capture are built into `monitorio` as `Monitorio::Sidekiq` (supporting Sidekiq 6.5 through 8.x):
 
-- **Auto-registration**: when `Sidekiq` is loaded (before `cronitor`, via Rails, or via `require 'monitorio/sidekiq'`), `Monitorio::Sidekiq::ServerMiddleware` is registered automatically in `Sidekiq.configure_server`. Set `Monitorio::Sidekiq.auto_enable = false` before Sidekiq starts to keep the middleware out of the chain (then there are no pings and no error events from Sidekiq jobs), or add the middleware manually (Sidekiq deduplicates by class).
+- **Auto-registration**: when `Sidekiq` is loaded (before `monitorio`, via Rails, or via `require 'monitorio/sidekiq'`), `Monitorio::Sidekiq::ServerMiddleware` is registered automatically in `Sidekiq.configure_server`. Set `Monitorio::Sidekiq.auto_enable = false` before Sidekiq starts to keep the middleware out of the chain (then there are no pings and no error events from Sidekiq jobs), or add the middleware manually (Sidekiq deduplicates by class).
 - **Error capture**: independent of job monitoring. Whenever `Monitorio.ingest_key` is set, every failed job attempt is captured in an isolated `Monitorio.with_scope` with mechanism `sidekiq`, `transaction` `"Sidekiq/<Class>"` (using the wrapped ActiveJob class name when present), `contexts['sidekiq']` (with `arg_types`, or filtered/truncated `args` with `send_default_pii = true`), and tags `jid` and `queue` — even if `Monitorio.api_key` is unset or `monitorio_disabled: true`.
 - **Job monitoring**: when `Monitorio.api_key` or `Monitorio.ingest_key` is set, the middleware sends `run`, `complete`, and `fail` telemetry pings for every job of every worker class, and Monitorio creates a monitor for each worker class. This needs no setup. To stop it:
   - Set `Monitorio.auto_discover_sidekiq = false` (or `MONITORIO_AUTO_DISCOVER_SIDEKIQ=false`). No worker class is then monitored, unless it has `sidekiq_options monitorio_enabled: true`.
@@ -632,7 +632,7 @@ Pull requests and features are happily considered! By participating in this proj
 
 Fork, then clone the repo:
 
-    git clone git@github.com:your-username/cronitor-ruby.git
+    git clone git@github.com:your-username/monitorio-ruby.git
 
 
 Set up your machine:

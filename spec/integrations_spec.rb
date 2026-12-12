@@ -274,7 +274,7 @@ RSpec.describe 'Monitorio framework integrations' do
       text = 'connect to redis://worker:redispass77@cache.internal:6379 failed, api_key=sk_live_abc123 for jane@mail.example.test'
 
       expect do
-        middleware.call(nil, job_payload.merge('cronitor_key' => 'billing-sync'), 'critical') { raise text }
+        middleware.call(nil, job_payload.merge('monitorio_key' => 'billing-sync'), 'critical') { raise text }
       end.to raise_error(RuntimeError, text)
 
       expect(ping_calls.map { |params| params[:state] }).to eq(%w[run fail])
@@ -282,7 +282,7 @@ RSpec.describe 'Monitorio framework integrations' do
         .to eq('connect to redis://[Filtered]@cache.internal:6379 failed, api_key=[Filtered] for jane@mail.example.test')
     end
 
-    it 'captures errors for cronitor_disabled jobs and uses wrapped ActiveJob class name' do
+    it 'captures errors for monitorio_disabled jobs and uses wrapped ActiveJob class name' do
       Monitorio.api_key = 'api_key_123'
       ping_calls = []
       allow_any_instance_of(Monitorio::Monitor).to receive(:ping) { |_m, params| ping_calls << params }
@@ -290,7 +290,7 @@ RSpec.describe 'Monitorio framework integrations' do
       disabled_payload = job_payload.merge(
         'class' => 'ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper',
         'wrapped' => 'SendReceiptJob',
-        'cronitor_disabled' => true
+        'monitorio_disabled' => true
       )
 
       expect do
@@ -311,7 +311,7 @@ RSpec.describe 'Monitorio framework integrations' do
         true
       end
 
-      monitored_payload = job_payload.merge('cronitor_key' => 'billing-sync')
+      monitored_payload = job_payload.merge('monitorio_key' => 'billing-sync')
       result = middleware.call(nil, monitored_payload, 'critical') { :ok }
       expect(result).to eq(:ok)
       expect(ping_calls.map { |k, p| [k, p[:state]] }).to eq([%w[billing-sync run], %w[billing-sync complete]])
@@ -334,7 +334,7 @@ RSpec.describe 'Monitorio framework integrations' do
       )
     end
 
-    it 'respects cronitor_enabled, deprecated cronitor hash, and auto_discover_sidekiq' do
+    it 'respects monitorio_* and legacy cronitor_* options, deprecated hash, and auto_discover_sidekiq' do
       Monitorio.api_key = 'api_key_123'
       Monitorio.auto_discover_sidekiq = false
 
@@ -421,7 +421,7 @@ RSpec.describe 'Monitorio framework integrations' do
       stub_const('Sidekiq', fake_sidekiq)
 
       # First job mutates scope; state must not leak to the next job
-      result = middleware.call(nil, job_payload.merge('cronitor_disabled' => true), 'critical') do
+      result = middleware.call(nil, job_payload.merge('monitorio_disabled' => true), 'critical') do
         Monitorio.set_user(id: 'prev-user')
         Monitorio.set_tag('tenant', 'prev-tenant')
         Monitorio.add_breadcrumb('prev-crumb')
@@ -432,7 +432,7 @@ RSpec.describe 'Monitorio framework integrations' do
 
       # Disabled/unmonitored job still captures with sidekiq context and clean scope
       expect do
-        middleware.call(nil, job_payload.merge('cronitor_disabled' => true), 'critical') do
+        middleware.call(nil, job_payload.merge('monitorio_disabled' => true), 'critical') do
           raise RuntimeError, 'disabled boom'
         end
       end.to raise_error(RuntimeError, 'disabled boom')
@@ -576,23 +576,23 @@ RSpec.describe 'Monitorio framework integrations' do
       expect(captured_events).to be_empty
     end
 
-    it 'sends no pings with auto_discover_sidekiq = false, except for a worker with cronitor_enabled' do
+    it 'sends no pings with auto_discover_sidekiq = false, except for a worker with monitorio_enabled' do
       Monitorio.auto_discover_sidekiq = false
       Monitorio::Sidekiq.install!
 
       expect(run_two_jobs).to eq(:ok)
       expect(ping_calls).to be_empty
 
-      run_two_jobs(job_payload.merge('class' => 'ReportWorker', 'cronitor_enabled' => true))
+      run_two_jobs(job_payload.merge('class' => 'ReportWorker', 'monitorio_enabled' => true))
       expect(ping_calls).to eq(
         [%w[ReportWorker run], %w[ReportWorker complete], %w[ReportWorker run], %w[ReportWorker fail]]
       )
     end
 
-    it 'sends no pings for a worker with cronitor_disabled' do
+    it 'sends no pings for a worker with monitorio_disabled' do
       Monitorio::Sidekiq.install!
 
-      expect(run_two_jobs(job_payload.merge('cronitor_disabled' => true))).to eq(:ok)
+      expect(run_two_jobs(job_payload.merge('monitorio_disabled' => true))).to eq(:ok)
 
       expect(ping_calls).to be_empty
     end
@@ -722,7 +722,7 @@ RSpec.describe 'Monitorio framework integrations' do
       expect(ping_calls.last[:message]).to eq('upload to https://[Filtered]@files.internal/x failed, token=[Filtered]')
     end
 
-    it 'matches cronitor_activejob concern behavior for pings, custom key, disabled flag, and monitor/series tags' do
+    it 'supports Monitorio::ActiveJob concern pings, custom key, disabled flag, and monitor/series tags' do
       Monitorio.api_key = 'api_key_123'
       ping_calls = []
       allow_any_instance_of(Monitorio::Monitor).to receive(:ping) do |monitor, params|
@@ -738,7 +738,7 @@ RSpec.describe 'Monitorio framework integrations' do
         end
 
         include Monitorio::ActiveJob
-        cronitor_key 'invoice-job'
+        monitorio_key 'invoice-job'
 
         def perform(should_fail, _payload)
           raise RuntimeError, 'invoice failed' if should_fail
@@ -775,12 +775,20 @@ RSpec.describe 'Monitorio framework integrations' do
         end
 
         include Monitorio::ActiveJob
-        cronitor_disabled true
+        monitorio_disabled true
 
         def perform
           raise StandardError, 'still captured'
         end
       end
+
+      legacy_alias_job = Class.new(base_job_class) do
+        include Monitorio::ActiveJob
+        cronitor_key 'legacy-invoice-job'
+        cronitor_disabled true
+      end
+      expect(legacy_alias_job.monitorio_job_key).to eq('legacy-invoice-job')
+      expect(legacy_alias_job.monitorio_disabled?).to be(true)
 
       ping_calls.clear
       expect { disabled_job.new.perform_now }.to raise_error(StandardError, 'still captured')
@@ -846,7 +854,7 @@ RSpec.describe 'Monitorio framework integrations' do
         end
 
         include wrapper_concern
-        cronitor_key 'via-concern-key'
+        monitorio_key 'via-concern-key'
 
         def perform
           :ok

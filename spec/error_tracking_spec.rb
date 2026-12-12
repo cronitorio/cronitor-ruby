@@ -237,7 +237,7 @@ RSpec.describe 'Monitorio Error Tracking' do
     end
 
     it 'does not ping when the ingest URL is invalid' do
-      Monitorio.ingest_url = 'ftp://cronitor.link'
+      Monitorio.ingest_url = 'ftp://ingest.monitor.io'
       log = StringIO.new
       Monitorio.logger = Logger.new(log)
 
@@ -968,7 +968,7 @@ RSpec.describe 'Monitorio Error Tracking' do
         )
         .to_return(
           status: 201,
-          body: { key: 'app_123', name: 'Billing API', ingest_key: 'ing_1', ingest_url: 'https://cronitor.link' }.to_json
+          body: { key: 'app_123', name: 'Billing API', ingest_key: 'ing_1', ingest_url: 'https://ingest.monitor.io' }.to_json
         )
 
       app = Monitorio::ErrorApp.create(name: 'Billing API')
@@ -979,7 +979,7 @@ RSpec.describe 'Monitorio Error Tracking' do
         .with(body: { name: 'Payments API' }.to_json)
         .to_return(
           status: 200,
-          body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_1', ingest_url: 'https://cronitor.link' }.to_json
+          body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_1', ingest_url: 'https://ingest.monitor.io' }.to_json
         )
 
       app.update(name: 'Payments API')
@@ -988,7 +988,7 @@ RSpec.describe 'Monitorio Error Tracking' do
       stub_request(:post, 'https://monitor.io/api/error-apps/app_123/rotate-key')
         .to_return(
           status: 200,
-          body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_2', ingest_url: 'https://cronitor.link' }.to_json
+          body: { key: 'app_123', name: 'Payments API', ingest_key: 'ing_2', ingest_url: 'https://ingest.monitor.io' }.to_json
         )
 
       rotated = app.rotate_key

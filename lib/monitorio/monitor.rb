@@ -270,7 +270,7 @@ module Monitorio
 
     # @deprecated The SDK does not call this. The hosts that pings go to are in Monitorio::Hosts.
     def fallback_ping_api_url
-      "https://cronitor.io/p/#{api_key}/#{key}"
+      "https://monitor.io/p/#{api_key}/#{key}"
     end
 
     def monitor_api_url
