@@ -1,6 +1,6 @@
 # Monitorio Ruby Library
 
-![Tests](https://github.com/cronitorio/cronitor-ruby/workflows/Test/badge.svg)
+![Tests](https://github.com/monitor-io/monitorio-ruby/workflows/Test/badge.svg)
 [![Gem Version](https://img.shields.io/gem/v/monitorio?color=brightgreen)](https://rubygems.org/gems/monitorio)
 
 
@@ -654,7 +654,7 @@ Add tests for your change. Make the tests pass:
 
     rake spec
 
-Push to your fork and [submit a pull request]( https://github.com/cronitorio/cronitor-ruby/compare/)
+Push to your fork and [submit a pull request]( https://github.com/monitor-io/monitorio-ruby/compare/)
 
 
 ## Release a new version
