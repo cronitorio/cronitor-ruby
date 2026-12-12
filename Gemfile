@@ -2,5 +2,5 @@
 
 source 'https://rubygems.org'
 
-# Specify your gem's dependencies in cronitor.gemspec
+# Specify your gem's dependencies in monitorio.gemspec
 gemspec

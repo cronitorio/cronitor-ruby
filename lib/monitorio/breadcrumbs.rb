@@ -4,10 +4,10 @@ require 'logger'
 require 'net/http'
 require 'uri'
 
-module Cronitor
+module Monitorio
   module Breadcrumbs
-    LOGGER_GUARD_KEY = :__cronitor_logger_breadcrumb_guard
-    HTTP_ACTIVE_KEY = :__cronitor_http_breadcrumb_active
+    LOGGER_GUARD_KEY = :__monitorio_logger_breadcrumb_guard
+    HTTP_ACTIVE_KEY = :__monitorio_http_breadcrumb_active
 
     SEVERITY_LEVELS = {
       ::Logger::DEBUG => 'debug',
@@ -17,7 +17,7 @@ module Cronitor
       ::Logger::FATAL => 'fatal'
     }.freeze
 
-    CRONITOR_DOMAINS = %w[cronitor.io cronitor.link monitor.io].freeze
+    MONITORIO_DOMAINS = %w[cronitor.io cronitor.link monitor.io].freeze
 
     # The scrubber reads this many bytes past the breadcrumb message limit. It then also removes a
     # secret that starts before the limit and ends after it.
@@ -25,10 +25,10 @@ module Cronitor
 
     module LoggerPatch
       def add(severity, message = nil, progname = nil, &block)
-        return super unless Cronitor.ingest_key_configured?
-        return super if equal?(Cronitor.logger)
-        return super unless Cronitor.breadcrumbs_logger.include?(:logger)
-        return super if Thread.current[LOGGER_GUARD_KEY] || Thread.current[Cronitor::INTERNAL_LOG_GUARD_KEY]
+        return super unless Monitorio.ingest_key_configured?
+        return super if equal?(Monitorio.logger)
+        return super unless Monitorio.breadcrumbs_logger.include?(:logger)
+        return super if Thread.current[LOGGER_GUARD_KEY] || Thread.current[Monitorio::INTERNAL_LOG_GUARD_KEY]
 
         sev = severity || ::Logger::UNKNOWN
         current_level = safe_logger_level
@@ -65,10 +65,10 @@ module Cronitor
         return if text.empty?
 
         text = bounded_breadcrumb_text(text)
-        text = Cronitor::Filtering.scrub_log_message(text)
+        text = Monitorio::Filtering.scrub_log_message(text)
 
         category = progname.nil? || progname.to_s.empty? ? 'logger' : progname.to_s
-        Cronitor::Scope.current.add_breadcrumb(
+        Monitorio::Scope.current.add_breadcrumb(
           text,
           category: category,
           level: SEVERITY_LEVELS[severity]
@@ -82,7 +82,7 @@ module Cronitor
       # Cuts the message before the scrubber reads it, so the cost of one Logger call does not grow with
       # the size of the line. The scope cuts the breadcrumb to its limit later.
       def bounded_breadcrumb_text(text)
-        max_bytes = Cronitor::Scope::MAX_BREADCRUMB_MESSAGE_BYTES + SCRUB_MARGIN_BYTES
+        max_bytes = Monitorio::Scope::MAX_BREADCRUMB_MESSAGE_BYTES + SCRUB_MARGIN_BYTES
         return text if text.bytesize <= max_bytes
 
         cut = text.byteslice(0, max_bytes)
@@ -104,14 +104,14 @@ module Cronitor
 
     module NetHttpPatch
       def request(req, body = nil, &block)
-        return super unless Cronitor.ingest_key_configured?
-        return super unless Cronitor.breadcrumbs_logger.include?(:http)
+        return super unless Monitorio.ingest_key_configured?
+        return super unless Monitorio.breadcrumbs_logger.include?(:http)
 
         active = Thread.current[HTTP_ACTIVE_KEY]
         return super if active && active.include?(object_id)
 
-        host = cronitor_extract_host(req)
-        return super if cronitor_ignored_host?(host)
+        host = monitorio_extract_host(req)
+        return super if monitorio_ignored_host?(host)
 
         active ||= (Thread.current[HTTP_ACTIVE_KEY] = [])
         active << object_id
@@ -121,33 +121,33 @@ module Cronitor
           active.pop
         end
 
-        cronitor_record_http_breadcrumb(req, res)
+        monitorio_record_http_breadcrumb(req, res)
         res
       end
 
       private
 
-      def cronitor_extract_host(req)
+      def monitorio_extract_host(req)
         uri = req.respond_to?(:uri) ? req.uri : nil
         (uri && uri.host) || address
       rescue StandardError
         address
       end
 
-      def cronitor_ignored_host?(host)
+      def monitorio_ignored_host?(host)
         return false if host.nil?
 
         normalized = host.to_s.downcase.sub(/\A\[/, '').sub(/\]\z/, '')
-        return true if CRONITOR_DOMAINS.any? { |d| normalized == d || normalized.end_with?(".#{d}") }
+        return true if MONITORIO_DOMAINS.any? { |d| normalized == d || normalized.end_with?(".#{d}") }
 
-        ingest_host = cronitor_ingest_host
+        ingest_host = monitorio_ingest_host
         !ingest_host.nil? && normalized == ingest_host
       rescue StandardError
         false
       end
 
-      def cronitor_ingest_host
-        base = Cronitor::Ingest.base_url
+      def monitorio_ingest_host
+        base = Monitorio::Ingest.base_url
         return nil if base.nil?
 
         parsed = URI.parse(base)
@@ -157,14 +157,14 @@ module Cronitor
         nil
       end
 
-      def cronitor_record_http_breadcrumb(req, res)
+      def monitorio_record_http_breadcrumb(req, res)
         data = {
           'method' => req.method.to_s,
-          'url' => cronitor_sanitized_url(req)
+          'url' => monitorio_sanitized_url(req)
         }
         data['status_code'] = res.code.to_i if res.respond_to?(:code) && !res.code.nil?
 
-        Cronitor::Scope.current.add_breadcrumb(
+        Monitorio::Scope.current.add_breadcrumb(
           nil,
           type: 'http',
           category: 'net.http',
@@ -174,7 +174,7 @@ module Cronitor
         nil
       end
 
-      def cronitor_sanitized_url(req)
+      def monitorio_sanitized_url(req)
         uri = req.respond_to?(:uri) ? req.uri : nil
         if uri && uri.host
           scheme = uri.scheme || (use_ssl? ? 'https' : 'http')
@@ -203,4 +203,4 @@ module Cronitor
   end
 end
 
-Cronitor::Breadcrumbs.install!
+Monitorio::Breadcrumbs.install!

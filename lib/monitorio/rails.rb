@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
-require 'cronitor'
-require 'cronitor/rack'
+require 'monitorio'
+require 'monitorio/rack'
 
-module Cronitor
+module Monitorio
   module Rails
     MAX_SQL_LENGTH = 4096
 
@@ -32,12 +32,12 @@ module Cronitor
       end
 
       def apply_client_ip_if_needed(scope, env)
-        return unless Cronitor.send_default_pii
+        return unless Monitorio.send_default_pii
 
         current_user = scope.user
         return if current_user.key?('ip_address')
 
-        ip = Cronitor::Rack.extract_client_ip(env)
+        ip = Monitorio::Rack.extract_client_ip(env)
         scope.set_user(current_user.merge('ip_address' => ip)) if ip
       rescue StandardError
         nil
@@ -47,7 +47,7 @@ module Cronitor
       # view this is the exception that ActionView::Template::Error wraps: Rails versions differ in
       # which of the two they hand over, and one failure must give one event of one type.
       def reported_exception(exception)
-        Cronitor.unwrap_rails_wrapper_exception(exception)
+        Monitorio.unwrap_rails_wrapper_exception(exception)
       rescue StandardError
         exception
       end
@@ -63,7 +63,7 @@ module Cronitor
         reporter.subscribe(@error_subscriber)
         @error_subscriber_registered = true
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not subscribe to Rails.error: #{e}")
+        Monitorio.logger&.warn("Monitorio could not subscribe to Rails.error: #{e}")
       end
 
       def reset_subscribers_for_test!
@@ -72,7 +72,7 @@ module Cronitor
       end
     end
 
-    class CaptureExceptions < Cronitor::Rack::CaptureExceptions
+    class CaptureExceptions < Monitorio::Rack::CaptureExceptions
       private
 
       def mechanism_type
@@ -84,20 +84,20 @@ module Cronitor
       end
 
       def resolved_transaction(env)
-        Cronitor::Rails.controller_transaction_from_env(env) || super
+        Monitorio::Rails.controller_transaction_from_env(env) || super
       end
 
       def collect_exception(env, response)
         return nil unless env.is_a?(Hash)
 
-        rails_exc = env['action_dispatch.exception'] || env['cronitor.rescued_exception']
+        rails_exc = env['action_dispatch.exception'] || env['monitorio.rescued_exception']
         return rails_exc if rails_exc.is_a?(Exception)
 
         super
       end
 
       def capture_if_eligible(exception)
-        super(Cronitor::Rails.reported_exception(exception))
+        super(Monitorio::Rails.reported_exception(exception))
       end
     end
 
@@ -118,34 +118,34 @@ module Cronitor
       private
 
       def capture_rescued(raised, env)
-        env['cronitor.rescued_exception'] = raised if env.is_a?(Hash)
-        return unless Cronitor.capture_exceptions && Cronitor.ingest_key_configured?
+        env['monitorio.rescued_exception'] = raised if env.is_a?(Hash)
+        return unless Monitorio.capture_exceptions && Monitorio.ingest_key_configured?
 
-        exception = Cronitor::Rails.reported_exception(raised)
+        exception = Monitorio::Rails.reported_exception(raised)
         return if Capture.captured?(exception)
-        return if Cronitor.excluded_exception?(exception, check_rails_status: true)
+        return if Monitorio.excluded_exception?(exception, check_rails_status: true)
 
         scope = Scope.current
-        txn = Cronitor::Rails.controller_transaction_from_env(env)
+        txn = Monitorio::Rails.controller_transaction_from_env(env)
         scope.transaction = txn if txn && !txn.empty? && (scope.transaction.nil? || scope.transaction.start_with?('/'))
-        Cronitor::Rails.apply_client_ip_if_needed(scope, env)
+        Monitorio::Rails.apply_client_ip_if_needed(scope, env)
 
         Capture._capture_exception(exception, mechanism: 'rails', handled: false)
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not capture rescued Rails exception: #{e}")
+        Monitorio.logger&.warn("Monitorio could not capture rescued Rails exception: #{e}")
         nil
       end
     end
 
     module ControllerTransaction
       def self.included(base)
-        base.prepend_around_action(:cronitor_set_transaction) if base.respond_to?(:prepend_around_action)
+        base.prepend_around_action(:monitorio_set_transaction) if base.respond_to?(:prepend_around_action)
       end
 
       private
 
-      def cronitor_set_transaction
-        if Cronitor.ingest_key_configured?
+      def monitorio_set_transaction
+        if Monitorio.ingest_key_configured?
           begin
             Scope.current.transaction = "#{self.class.name}##{action_name}"
           rescue StandardError
@@ -181,7 +181,7 @@ module Cronitor
             end
           end
         rescue StandardError => e
-          Cronitor.logger&.warn("Cronitor could not subscribe to ActiveSupport::Notifications: #{e}")
+          Monitorio.logger&.warn("Monitorio could not subscribe to ActiveSupport::Notifications: #{e}")
         end
 
         def unsubscribe!
@@ -196,8 +196,8 @@ module Cronitor
         end
 
         def record_event(name, started, payload)
-          return unless Cronitor.ingest_key_configured?
-          return if Cronitor.breadcrumbs_logger.empty? || Cronitor.max_breadcrumbs <= 0
+          return unless Monitorio.ingest_key_configured?
+          return if Monitorio.breadcrumbs_logger.empty? || Monitorio.max_breadcrumbs <= 0
           return unless payload.is_a?(Hash)
 
           data = case name
@@ -278,7 +278,7 @@ module Cronitor
           if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
             ::Rails.root.to_s
           else
-            Cronitor.project_root
+            Monitorio.project_root
           end
         end
       end
@@ -286,13 +286,13 @@ module Cronitor
 
     class ErrorSubscriber
       def report(error, handled:, severity:, context:, source: nil)
-        return unless Cronitor.rails_error_subscriber
-        return unless Cronitor.capture_exceptions && Cronitor.ingest_key_configured?
+        return unless Monitorio.rails_error_subscriber
+        return unless Monitorio.capture_exceptions && Monitorio.ingest_key_configured?
 
-        error = Cronitor::Rails.reported_exception(error)
+        error = Monitorio::Rails.reported_exception(error)
         return if error.nil? || Capture.captured?(error)
         return if source && source.to_s.end_with?('.active_support')
-        return if Cronitor.excluded_exception?(error, check_rails_status: !handled)
+        return if Monitorio.excluded_exception?(error, check_rails_status: !handled)
 
         level = severity.nil? || severity.to_s.empty? ? 'error' : severity.to_s
         filtered_context = context.is_a?(Hash) ? Filtering.filter_context(context) : {}
@@ -307,7 +307,7 @@ module Cronitor
           handled: !!handled
         )
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor could not report Rails.error exception: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not report Rails.error exception: #{e}")
         nil
       end
     end
@@ -315,58 +315,58 @@ module Cronitor
 
   if defined?(::Rails::Railtie)
     class Railtie < ::Rails::Railtie
-      initializer 'cronitor.configure_excluded_exceptions', before: :load_config_initializers do
-        Cronitor.enable_rails_default_exclusions!
+      initializer 'monitorio.configure_excluded_exceptions', before: :load_config_initializers do
+        Monitorio.enable_rails_default_exclusions!
       end
 
-      initializer 'cronitor.configure_project_root' do
+      initializer 'monitorio.configure_project_root' do
         if defined?(::Rails) && ::Rails.respond_to?(:root) && ::Rails.root
-          Cronitor.default_project_root = ::Rails.root.to_s
+          Monitorio.default_project_root = ::Rails.root.to_s
         end
       end
 
-      initializer 'cronitor.use_rack_middleware' do |app|
+      initializer 'monitorio.use_rack_middleware' do |app|
         if defined?(::ActionDispatch::RequestId)
-          app.config.middleware.insert_after ::ActionDispatch::RequestId, Cronitor::Rails::CaptureExceptions
+          app.config.middleware.insert_after ::ActionDispatch::RequestId, Monitorio::Rails::CaptureExceptions
         else
-          app.config.middleware.unshift Cronitor::Rails::CaptureExceptions
+          app.config.middleware.unshift Monitorio::Rails::CaptureExceptions
         end
 
         if defined?(::ActionDispatch::DebugExceptions)
           app.config.middleware.insert_after ::ActionDispatch::DebugExceptions,
-                                             Cronitor::Rails::RescuedExceptionInterceptor
+                                             Monitorio::Rails::RescuedExceptionInterceptor
         end
       end
 
-      initializer 'cronitor.extend_active_job', before: :eager_load! do
+      initializer 'monitorio.extend_active_job', before: :eager_load! do
         ::ActiveSupport.on_load(:active_job) do
-          require 'cronitor/active_job'
-          Cronitor::ActiveJob.install!(self)
+          require 'monitorio/active_job'
+          Monitorio::ActiveJob.install!(self)
         end
       end
 
-      initializer 'cronitor.extend_action_controller', before: :eager_load! do
+      initializer 'monitorio.extend_action_controller', before: :eager_load! do
         ::ActiveSupport.on_load(:action_controller) do
-          unless ancestors.include?(Cronitor::Rails::ControllerTransaction)
-            include Cronitor::Rails::ControllerTransaction
+          unless ancestors.include?(Monitorio::Rails::ControllerTransaction)
+            include Monitorio::Rails::ControllerTransaction
           end
         end
       end
 
       config.after_initialize do
-        Cronitor::Rails::Notifications.subscribe!
-        Cronitor::Rails.register_error_subscriber! if Cronitor.rails_error_subscriber
+        Monitorio::Rails::Notifications.subscribe!
+        Monitorio::Rails.register_error_subscriber! if Monitorio.rails_error_subscriber
 
         if defined?(::Sidekiq)
-          require 'cronitor/sidekiq'
-          Cronitor::Sidekiq.install!
+          require 'monitorio/sidekiq'
+          Monitorio::Sidekiq.install!
         end
 
-        require 'cronitor/rake' if defined?(::Rake::Application)
+        require 'monitorio/rake' if defined?(::Rake::Application)
       end
 
       rake_tasks do
-        require 'cronitor/rake'
+        require 'monitorio/rake'
       end
     end
   end

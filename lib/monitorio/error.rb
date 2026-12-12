@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-module Cronitor
+module Monitorio
   class Error < StandardError
   end
 

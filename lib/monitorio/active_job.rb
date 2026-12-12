@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'cronitor'
+require 'monitorio'
 
 if defined?(::ActiveSupport) && !defined?(::ActiveSupport::Concern)
   begin
@@ -10,29 +10,29 @@ if defined?(::ActiveSupport) && !defined?(::ActiveSupport::Concern)
   end
 end
 
-module Cronitor
+module Monitorio
   module ActiveJob
     MAX_ARGUMENTS = 20
     MAX_ARGUMENT_LENGTH = 512
     SIDEKIQ_ADAPTER_NAME = 'ActiveJob::QueueAdapters::SidekiqAdapter'
-    ACTIVE_JOB_SCOPE_KEY = :__cronitor_active_job_scope
+    ACTIVE_JOB_SCOPE_KEY = :__monitorio_active_job_scope
 
     if defined?(::ActiveSupport::Concern)
       extend ::ActiveSupport::Concern
 
       included do
-        around_perform :cronitor_instrumentation if respond_to?(:around_perform)
+        around_perform :monitorio_instrumentation if respond_to?(:around_perform)
       end
     else
       def self.included(base)
         if base.respond_to?(:around_perform)
-          base.around_perform :cronitor_instrumentation
+          base.around_perform :monitorio_instrumentation
           base.extend(ClassMethods)
         elsif !base.is_a?(Class)
           base.singleton_class.prepend(Module.new do
             def included(target)
               super
-              Cronitor::ActiveJob.included(target)
+              Monitorio::ActiveJob.included(target)
             end
           end)
         else
@@ -51,17 +51,17 @@ module Cronitor
       # event sent from a callback describes the job that runs.
       if target.respond_to?(:set_callback) && !target.ancestors.include?(ContextRefresh)
         target.include(ContextRefresh)
-        target.set_callback(:perform, :around, :cronitor_refresh_active_job_context, prepend: true)
+        target.set_callback(:perform, :around, :monitorio_refresh_active_job_context, prepend: true)
       end
     rescue StandardError => e
-      Cronitor.log_internal(:warn, "Cronitor could not install ActiveJob integration: #{e}")
+      Monitorio.log_internal(:warn, "Monitorio could not install ActiveJob integration: #{e}")
     end
 
     def self.skip_capture_for_sidekiq?(job)
-      return false unless defined?(Cronitor::Sidekiq)
-      return true if Cronitor::Sidekiq.active_in_current_thread?
+      return false unless defined?(Monitorio::Sidekiq)
+      return true if Monitorio::Sidekiq.active_in_current_thread?
 
-      sidekiq_adapter?(job) && Cronitor::Sidekiq.middleware_registered?
+      sidekiq_adapter?(job) && Monitorio::Sidekiq.middleware_registered?
     rescue StandardError
       false
     end
@@ -76,7 +76,7 @@ module Cronitor
     end
 
     def self.capture_mechanism
-      if defined?(Cronitor::Sidekiq) && Cronitor::Sidekiq.active_in_current_thread?
+      if defined?(Monitorio::Sidekiq) && Monitorio::Sidekiq.active_in_current_thread?
         'sidekiq'
       else
         'active_job'
@@ -88,7 +88,7 @@ module Cronitor
       tags = build_tags(job)
       scope.set_tags(tags) unless tags.empty?
     rescue StandardError => e
-      Cronitor.log_internal(:warn, "Cronitor could not prepare ActiveJob scope: #{e}")
+      Monitorio.log_internal(:warn, "Monitorio could not prepare ActiveJob scope: #{e}")
     end
 
     def self.build_context(job)
@@ -101,7 +101,7 @@ module Cronitor
         'enqueued_at' => safe_attr(job, :enqueued_at)
       }
       arguments = safe_attr(job, :arguments)
-      if Cronitor.send_default_pii
+      if Monitorio.send_default_pii
         ctx['arguments'] = format_arguments(arguments)
       else
         ctx['argument_types'] = Filtering.argument_types(arguments, max_items: MAX_ARGUMENTS)
@@ -147,47 +147,51 @@ module Cronitor
     private_class_method :safe_attr
 
     module ClassMethods
-      def cronitor_disabled(disabled)
-        @cronitor_disabled = !!disabled
+      def monitorio_disabled(disabled)
+        @monitorio_disabled = !!disabled
       end
+      alias cronitor_disabled monitorio_disabled
 
-      def cronitor_disabled?
-        @cronitor_disabled || false
+      def monitorio_disabled?
+        @monitorio_disabled || false
       end
+      alias cronitor_disabled? monitorio_disabled?
 
-      def cronitor_key(key)
-        @cronitor_key = key
+      def monitorio_key(key)
+        @monitorio_key = key
       end
+      alias cronitor_key monitorio_key
 
-      def cronitor_job_key
-        @cronitor_key || name
+      def monitorio_job_key
+        @monitorio_key || name
       end
+      alias cronitor_job_key monitorio_job_key
     end
 
     module ContextRefresh
       private
 
-      def cronitor_refresh_active_job_context
-        Cronitor::ActiveJob.apply_job_scope(Scope.current, self) if Thread.current[ACTIVE_JOB_SCOPE_KEY]
+      def monitorio_refresh_active_job_context
+        Monitorio::ActiveJob.apply_job_scope(Scope.current, self) if Thread.current[ACTIVE_JOB_SCOPE_KEY]
         yield
       end
     end
 
     module Instrumentation
       def perform_now
-        return super unless Cronitor.ingest_key_configured?
-        return super if Cronitor::ActiveJob.skip_capture_for_sidekiq?(self)
+        return super unless Monitorio.ingest_key_configured?
+        return super if Monitorio::ActiveJob.skip_capture_for_sidekiq?(self)
 
-        Cronitor.with_scope do |scope|
+        Monitorio.with_scope do |scope|
           previous = Thread.current[ACTIVE_JOB_SCOPE_KEY]
           Thread.current[ACTIVE_JOB_SCOPE_KEY] = true
           begin
             begin
               scope.clear_breadcrumbs
               scope.transaction = self.class.name unless self.class.name.nil?
-              Cronitor::ActiveJob.apply_job_scope(scope, self)
+              Monitorio::ActiveJob.apply_job_scope(scope, self)
             rescue StandardError => e
-              Cronitor.log_internal(:warn, "Cronitor could not prepare ActiveJob scope: #{e}")
+              Monitorio.log_internal(:warn, "Monitorio could not prepare ActiveJob scope: #{e}")
             end
 
             begin
@@ -195,8 +199,8 @@ module Cronitor
             rescue Exception => e # rubocop:disable Lint/RescueException
               raise if e.is_a?(SystemExit) || e.is_a?(SignalException)
 
-              Cronitor::ActiveJob.apply_job_scope(scope, self)
-              Cronitor::ActiveJob.capture_job_error(e)
+              Monitorio::ActiveJob.apply_job_scope(scope, self)
+              Monitorio::ActiveJob.capture_job_error(e)
               raise
             end
           ensure
@@ -207,28 +211,28 @@ module Cronitor
     end
 
     def self.capture_job_error(exception)
-      return nil unless Cronitor.capture_exceptions && Cronitor.ingest_key_configured?
+      return nil unless Monitorio.capture_exceptions && Monitorio.ingest_key_configured?
       return nil if Capture.captured?(exception)
-      return nil if Cronitor.excluded_exception?(exception)
+      return nil if Monitorio.excluded_exception?(exception)
 
       Capture._capture_exception(exception, mechanism: 'active_job', handled: false)
     rescue StandardError => e
-      Cronitor.log_internal(:warn, "Cronitor could not capture ActiveJob exception: #{e}")
+      Monitorio.log_internal(:warn, "Monitorio could not capture ActiveJob exception: #{e}")
       nil
     end
 
     private
 
-    def cronitor_instrumentation(&block)
+    def monitorio_instrumentation(&block)
       if should_ping?
-        Cronitor.job(self.class.cronitor_job_key, mechanism: Cronitor::ActiveJob.capture_mechanism, &block)
+        Monitorio.job(self.class.monitorio_job_key, mechanism: Monitorio::ActiveJob.capture_mechanism, &block)
       else
         yield
       end
     end
 
     def should_ping?
-      !self.class.cronitor_disabled? && !Monitor.new(self.class.cronitor_job_key).ping_key.nil?
+      !self.class.monitorio_disabled? && !Monitor.new(self.class.monitorio_job_key).ping_key.nil?
     end
   end
 end

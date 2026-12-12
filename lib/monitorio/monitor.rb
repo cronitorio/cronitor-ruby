@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-module Cronitor
+module Monitorio
   class Monitor
     attr_reader :key, :api_key, :api_version, :env
 
@@ -17,8 +17,8 @@ module Cronitor
     module Headers
       JSON = {
         'Content-Type': 'application/json',
-        'User-Agent': "cronitor-ruby-#{Cronitor::VERSION}",
-        'Cronitor-Version': Cronitor.api_version
+        'User-Agent': "monitorio-ruby-#{Monitorio::VERSION}",
+        'Cronitor-Version': Monitorio.api_version
       }.freeze
       YAML = JSON.merge({
                           'Content-Type': 'application/yaml'
@@ -31,33 +31,33 @@ module Cronitor
 
       monitors = opts[:monitors] || [opts]
       url = MONITOR_API_URL
-      if opts[:format] == Cronitor::Monitor::Formats::YAML
+      if opts[:format] == Monitorio::Monitor::Formats::YAML
         url = "#{url}.yaml"
         monitors['rollback'] = true if rollback
         body = YAML.dump(monitors)
-        headers = Cronitor::Monitor::Headers::YAML
+        headers = Monitorio::Monitor::Headers::YAML
       else
         body = {
           monitors: monitors,
           rollback: rollback
         }.to_json
-        headers = Cronitor::Monitor::Headers::JSON
+        headers = Monitorio::Monitor::Headers::JSON
       end
 
       resp = HTTParty.put(
         url,
         basic_auth: {
-          username: Cronitor.api_key,
+          username: Monitorio.api_key,
           password: ''
         },
         body: body,
         headers: headers,
-        timeout: opts[:timeout] || Cronitor.timeout
+        timeout: opts[:timeout] || Monitorio.timeout
       )
 
       case resp.code
       when 200
-        if opts[:format] == Cronitor::Monitor::Formats::YAML
+        if opts[:format] == Monitorio::Monitor::Formats::YAML
           YAML.safe_load(resp.body)
         else
           out = []
@@ -65,7 +65,7 @@ module Cronitor
 
           (data['monitors'] || []).each do |md|
             m = Monitor.new(md['key'])
-            m.data = Cronitor.symbolize_keys(md)
+            m.data = Monitorio.symbolize_keys(md)
             out << m
           end
           out.length == 1 ? out[0] : out
@@ -73,19 +73,19 @@ module Cronitor
       when 400
         raise ValidationError.new(resp.body)
       else
-        raise Error.new("Error connecting to Cronitor: #{resp.code}\n #{resp.body}")
+        raise Error.new("Error connecting to Monitorio: #{resp.code}\n #{resp.body}")
       end
     end
 
     def self.as_yaml(api_key: nil, api_version: nil)
-      timeout = Cronitor.timeout || 10
-      api_key = api_key || Cronitor.api_key
+      timeout = Monitorio.timeout || 10
+      api_key = api_key || Monitorio.api_key
 
       unless api_key
-        raise Error.new('No API key detected. Set Cronitor.api_key or pass api_key parameter')
+        raise Error.new('No API key detected. Set Monitorio.api_key or pass api_key parameter')
       end
 
-      headers = Cronitor::Monitor::Headers::YAML.dup
+      headers = Monitorio::Monitor::Headers::YAML.dup
       headers[:'Cronitor-Version'] = api_version if api_version
 
       resp = HTTParty.get(
@@ -109,15 +109,15 @@ module Cronitor
     def delete
       resp = HTTParty.delete(
         "#{monitor_api_url}/#{key}",
-        timeout: Cronitor.timeout,
+        timeout: Monitorio.timeout,
         basic_auth: {
           username: api_key,
           password: ''
         },
-        headers: Cronitor::Monitor::Headers::JSON
+        headers: Monitorio::Monitor::Headers::JSON
       )
       if resp.code != 204
-        Cronitor.log_internal(:error, "Error deleting monitor: #{key}")
+        Monitorio.log_internal(:error, "Error deleting monitor: #{key}")
         return false
       end
       true
@@ -125,8 +125,8 @@ module Cronitor
 
     def initialize(key, api_key: nil, env: nil)
       @key = key
-      @api_key = api_key || Cronitor.api_key
-      @env = env || Cronitor.environment
+      @api_key = api_key || Monitorio.api_key
+      @env = env || Monitorio.environment
     end
 
     # The API key is a credential, so inspect and pp show a placeholder for it. They do not show the data.
@@ -142,30 +142,30 @@ module Cronitor
     end
 
     def data=(data)
-      @data = Cronitor.symbolize_keys(data)
+      @data = Monitorio.symbolize_keys(data)
     end
 
     def ping(params = {})
       retry_count = params[:retry_count] || 0
       if ping_key.nil?
-        Cronitor.log_internal(
+        Monitorio.log_internal(
           :error,
-          'No API key or ingest key detected. Set Cronitor.api_key or Cronitor.ingest_key, ' \
+          'No API key or ingest key detected. Set Monitorio.api_key or Monitorio.ingest_key, ' \
           'or initialize Monitor with an api_key:'
         )
         return false
       end
       base_url = Ingest.base_url
       if base_url.nil?
-        Cronitor.log_internal(:error, "Invalid Cronitor.ingest_url. Expected a URL such as #{DEFAULT_INGEST_URL}.")
+        Monitorio.log_internal(:error, "Invalid Monitorio.ingest_url. Expected a URL such as #{DEFAULT_INGEST_URL}.")
         return false
       end
 
       begin
         options = {
           query: clean_params(params),
-          timeout: Cronitor.ingest_timeout,
-          headers: Cronitor::Monitor::Headers::JSON,
+          timeout: Monitorio.ingest_timeout,
+          headers: Monitorio::Monitor::Headers::JSON,
           query_string_normalizer: lambda do |query|
             query.compact!
             metrics = query[:metric]
@@ -181,13 +181,13 @@ module Cronitor
         response = Hosts.walk(base_url) { |host| Ingest.bounded_request(:get, ping_api_url(host), options) }
 
         if response.code != 200
-          Cronitor.log_internal(:error, "Cronitor Telemetry Error: #{response.code}")
+          Monitorio.log_internal(:error, "Monitorio Telemetry Error: #{response.code}")
           return false
         end
         true
       rescue StandardError => e
         # rescue instances of StandardError i.e. Timeout::Error, SocketError, etc
-        Cronitor.log_internal(:error, "Cronitor Telemetry Error: #{e}")
+        Monitorio.log_internal(:error, "Monitorio Telemetry Error: #{e}")
         return false if retry_count >= Monitor::PING_RETRY_THRESHOLD || Hosts.exhausted?(base_url, e)
 
         # apply a backoff before sending the next ping
@@ -215,7 +215,7 @@ module Cronitor
         env: env
       )
     rescue StandardError => e
-      Cronitor.log_internal(:warn, "Cronitor could not capture an exception: #{e}")
+      Monitorio.log_internal(:warn, "Monitorio could not capture an exception: #{e}")
       nil
     end
 
@@ -234,7 +234,7 @@ module Cronitor
         env: env
       )
     rescue StandardError => e
-      Cronitor.log_internal(:warn, "Cronitor could not capture a message: #{e}")
+      Monitorio.log_internal(:warn, "Monitorio could not capture a message: #{e}")
       nil
     end
 
@@ -244,8 +244,8 @@ module Cronitor
 
       resp = HTTParty.get(
         pause_url,
-        timeout: Cronitor.timeout,
-        headers: Cronitor::Monitor::Headers::JSON,
+        timeout: Monitorio.timeout,
+        headers: Monitorio::Monitor::Headers::JSON,
         basic_auth: {
           username: api_key,
           password: ''
@@ -261,14 +261,14 @@ module Cronitor
 
     # The key in the ping URL: the API key, or the ingest key when there is no API key. nil with neither.
     def ping_key
-      [api_key, Cronitor.ingest_key].map { |value| value.to_s.strip }.find { |value| !value.empty? }
+      [api_key, Monitorio.ingest_key].map { |value| value.to_s.strip }.find { |value| !value.empty? }
     end
 
     def ping_api_url(base_url = Ingest.base_url)
       "#{base_url}/p/#{ping_key}/#{key}"
     end
 
-    # @deprecated The SDK does not call this. The hosts that pings go to are in Cronitor::Hosts.
+    # @deprecated The SDK does not call this. The hosts that pings go to are in Monitorio::Hosts.
     def fallback_ping_api_url
       "https://cronitor.io/p/#{api_key}/#{key}"
     end
@@ -281,9 +281,9 @@ module Cronitor
 
     def fetch
       unless api_key
-        Cronitor.log_internal(
+        Monitorio.log_internal(
           :error,
-          'No API key detected. Set Cronitor.api_key or initialize Monitor with the api_key kwarg'
+          'No API key detected. Set Monitorio.api_key or initialize Monitor with the api_key kwarg'
         )
         return
       end
@@ -294,8 +294,8 @@ module Cronitor
           username: api_key,
           password: ''
         },
-        timeout: Cronitor.timeout,
-        headers: Cronitor::Monitor::Headers::JSON,
+        timeout: Monitorio.timeout,
+        headers: Monitorio::Monitor::Headers::JSON,
         format: :json
       )
     end

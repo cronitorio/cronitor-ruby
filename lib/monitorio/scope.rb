@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-module Cronitor
+module Monitorio
   class Scope
     USE_FIBER_STORAGE = Fiber.respond_to?(:[]) && Fiber.respond_to?(:[]=)
-    ISOLATED_SCOPE_KEY = :__cronitor_isolated_scope
-    INHERITED_SCOPE_KEY = :__cronitor_inherited_scope
-    THREAD_ACTIVE_SCOPE_KEY = :__cronitor_thread_active_scope
+    ISOLATED_SCOPE_KEY = :__monitorio_isolated_scope
+    INHERITED_SCOPE_KEY = :__monitorio_inherited_scope
+    THREAD_ACTIVE_SCOPE_KEY = :__monitorio_thread_active_scope
     MAX_BREADCRUMB_MESSAGE_BYTES = 8 * 1024
     MAX_BREADCRUMB_DATA_VALUE_BYTES = 2 * 1024
 
@@ -26,7 +26,7 @@ module Cronitor
       end
 
       def push(crumb)
-        max = Cronitor.max_breadcrumbs
+        max = Monitorio.max_breadcrumbs
         if max <= 0
           with_lock { @items.clear }
           return nil
@@ -45,7 +45,7 @@ module Cronitor
       end
 
       def to_a
-        max = Cronitor.max_breadcrumbs
+        max = Monitorio.max_breadcrumbs
         return [] if max <= 0
 
         with_lock do
@@ -55,14 +55,14 @@ module Cronitor
       end
 
       def empty?
-        max = Cronitor.max_breadcrumbs
+        max = Monitorio.max_breadcrumbs
         return true if max <= 0
 
         with_lock { @items.empty? }
       end
 
       def length
-        max = Cronitor.max_breadcrumbs
+        max = Monitorio.max_breadcrumbs
         return 0 if max <= 0
 
         with_lock do
@@ -73,7 +73,7 @@ module Cronitor
       alias size length
 
       def last
-        max = Cronitor.max_breadcrumbs
+        max = Monitorio.max_breadcrumbs
         return nil if max <= 0
 
         with_lock { @items.last }
@@ -157,7 +157,7 @@ module Cronitor
           scope.parent = previous
           scope
         rescue StandardError => e
-          Cronitor.log_internal(:warn, "Cronitor could not create an isolated scope: #{e}")
+          Monitorio.log_internal(:warn, "Monitorio could not create an isolated scope: #{e}")
           nil
         end
         return nil if child.nil?
@@ -585,7 +585,7 @@ module Cronitor
     # The methods that change the scope never raise into the application, also when a name, key or
     # message cannot be made a String.
     def scope_change_failed(error)
-      Cronitor.log_internal(:warn, "Cronitor could not change the scope: #{error}")
+      Monitorio.log_internal(:warn, "Monitorio could not change the scope: #{error}")
       nil
     end
 

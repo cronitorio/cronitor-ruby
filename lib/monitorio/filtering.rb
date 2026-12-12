@@ -3,7 +3,7 @@
 require 'strscan'
 require 'uri'
 
-module Cronitor
+module Monitorio
   module Filtering
     FILTERED = '[Filtered]'
     MAX_DEPTH = 20
@@ -257,7 +257,7 @@ module Cronitor
 
       # The query string of the request of the application. Without send_default_pii every parameter
       # keeps its name and loses its value. With it, the values of sensitive names are replaced.
-      def filter_query_string(raw_query, use_rails_filter: true, pii: Cronitor.send_default_pii)
+      def filter_query_string(raw_query, use_rails_filter: true, pii: Monitorio.send_default_pii)
         return nil if raw_query.nil? || raw_query.to_s.empty?
 
         str = raw_query.to_s
@@ -275,7 +275,7 @@ module Cronitor
         filter_raw_query_pairs(raw_query.to_s)
       end
 
-      def filter_path(raw_path, use_rails_filter: true, pii: Cronitor.send_default_pii)
+      def filter_path(raw_path, use_rails_filter: true, pii: Monitorio.send_default_pii)
         return nil if raw_path.nil?
 
         path_str = raw_path.to_s
@@ -289,7 +289,7 @@ module Cronitor
       end
 
       # A URL without userinfo and without fragment, with the query filtered like a request query.
-      def filter_url(raw_url, use_rails_filter: true, pii: Cronitor.send_default_pii)
+      def filter_url(raw_url, use_rails_filter: true, pii: Monitorio.send_default_pii)
         return raw_url unless raw_url.is_a?(String) && !raw_url.empty?
 
         str = raw_url.gsub(URI_USERINFO_STRIP_RE, '\1')
@@ -306,7 +306,7 @@ module Cronitor
       # When send_default_pii is false it also removes the client IP and the query values of a Rails
       # "Started" line, the arguments of an ActiveJob line, the request parameters of a Rails
       # "Parameters:" line, and every e-mail address and IP address.
-      def scrub_log_message(text, pii: Cronitor.send_default_pii)
+      def scrub_log_message(text, pii: Monitorio.send_default_pii)
         return text unless text.is_a?(String) && !text.empty?
 
         result = text.valid_encoding? ? text : text.scrub
@@ -580,7 +580,7 @@ module Cronitor
         args = safe_read_attr(job, :arguments)
         return summary.compact unless args.is_a?(Array)
 
-        if Cronitor.send_default_pii
+        if Monitorio.send_default_pii
           summary['arguments'] = args.first(DEFAULT_MAX_ITEMS).map do |arg|
             filter_and_truncate(arg, use_rails_filter: true, param_filter: param_filter)
           end
@@ -620,7 +620,7 @@ module Cronitor
       def rails_filtered_key?(key, param_filter)
         return false if param_filter.nil? || key.nil?
 
-        probe = 'cronitor_probe_value'
+        probe = 'monitorio_probe_value'
         if param_filter.respond_to?(:filter_param)
           param_filter.filter_param(key, probe) != probe
         else

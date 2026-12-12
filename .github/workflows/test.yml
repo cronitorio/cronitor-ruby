@@ -53,7 +53,7 @@ jobs:
       - name: Build and test with Rake
         run: bundle exec rake
 
-  # cronitor.gemspec declares required_ruby_version >= 2.5. These versions run in the official
+  # monitorio.gemspec declares required_ruby_version >= 2.5. These versions run in the official
   # ruby images, with a Bundler release that still supports Ruby 2.5.
   spec-legacy:
     strategy:
@@ -86,13 +86,13 @@ jobs:
           ruby-version: '3.3'
       - name: Build and install the gem
         run: |
-          gem build cronitor.gemspec
-          gem install ./cronitor-*.gem
+          gem build monitorio.gemspec
+          gem install ./monitorio-*.gem
       - name: Check that the gem holds every file under lib and loads
         run: |
-          gem contents cronitor > "$RUNNER_TEMP/gem-contents.txt"
+          gem contents monitorio > "$RUNNER_TEMP/gem-contents.txt"
           git ls-files lib | while read -r file; do
             grep -q "/$file\$" "$RUNNER_TEMP/gem-contents.txt" || { echo "not in the gem: $file"; exit 1; }
           done
           cd "$RUNNER_TEMP"
-          ruby -e "require 'cronitor'; puts Cronitor::VERSION"
+          ruby -e "require 'monitorio'; puts Monitorio::VERSION"

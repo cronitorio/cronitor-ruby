@@ -13,7 +13,7 @@ AllCops:
   NewCops: enable
   TargetRubyVersion: 2.5
   Exclude:
-    - 'spec/cronitor_spec.rb'
+    - 'spec/monitorio_spec.rb'
     
 RequireMFA: 
   Enabled: false

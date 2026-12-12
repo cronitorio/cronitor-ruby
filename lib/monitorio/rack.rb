@@ -2,9 +2,9 @@
 
 require 'json'
 require 'uri'
-require 'cronitor'
+require 'monitorio'
 
-module Cronitor
+module Monitorio
   module Rack
     MAX_BODY_BYTES = 10 * 1024
     CONTENT_HEADERS = %w[CONTENT_TYPE CONTENT_LENGTH].freeze
@@ -58,7 +58,7 @@ module Cronitor
         headers = build_headers(env)
         req['headers'] = headers unless headers.empty?
 
-        if Cronitor.send_default_pii
+        if Monitorio.send_default_pii
           cookies = extract_cookies(env)
           req['cookies'] = cookies unless cookies.empty?
         end
@@ -66,14 +66,14 @@ module Cronitor
         env_data = build_env(env)
         req['env'] = env_data unless env_data.empty?
 
-        if Cronitor.send_default_pii
+        if Monitorio.send_default_pii
           body_data = read_body_data(env)
           req['data'] = body_data unless body_data.nil?
         end
 
         req
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not extract Rack request data: #{e}")
+        Monitorio.logger&.warn("Monitorio could not extract Rack request data: #{e}")
         {}
       end
 
@@ -164,7 +164,7 @@ module Cronitor
           next if synthetic_http_version?(key, value, env['SERVER_PROTOCOL'])
 
           header_name = format_header_name(key)
-          next if !Cronitor.send_default_pii && IP_HEADERS.include?(header_name)
+          next if !Monitorio.send_default_pii && IP_HEADERS.include?(header_name)
 
           headers[header_name] = filter_header_value(header_name, value)
         rescue StandardError
@@ -263,7 +263,7 @@ module Cronitor
         result = {}
         result['SERVER_NAME'] = env['SERVER_NAME'].to_s unless env['SERVER_NAME'].nil?
         result['SERVER_PORT'] = env['SERVER_PORT'].to_s unless env['SERVER_PORT'].nil?
-        if Cronitor.send_default_pii && !env['REMOTE_ADDR'].nil?
+        if Monitorio.send_default_pii && !env['REMOTE_ADDR'].nil?
           result['REMOTE_ADDR'] = env['REMOTE_ADDR'].to_s
         end
         result
@@ -333,9 +333,9 @@ module Cronitor
       end
 
       def call(env)
-        return @app.call(env) unless Cronitor.ingest_key_configured?
+        return @app.call(env) unless Monitorio.ingest_key_configured?
 
-        Cronitor.with_scope do |scope|
+        Monitorio.with_scope do |scope|
           initial_txn = prepare_scope(scope, env)
 
           begin
@@ -370,7 +370,7 @@ module Cronitor
 
       def prepare_scope(scope, env)
         scope.clear_breadcrumbs
-        scope.request = Cronitor::Rack.build_request(env)
+        scope.request = Monitorio::Rack.build_request(env)
 
         txn = initial_transaction(env)
         scope.transaction = txn unless txn.nil? || txn.empty?
@@ -381,7 +381,7 @@ module Cronitor
         apply_client_ip(scope, env)
         txn
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not prepare Rack scope: #{e}")
+        Monitorio.logger&.warn("Monitorio could not prepare Rack scope: #{e}")
         nil
       end
 
@@ -395,7 +395,7 @@ module Cronitor
       end
 
       def resolved_transaction(env)
-        Cronitor::Rack.sinatra_route_pattern(env)
+        Monitorio::Rack.sinatra_route_pattern(env)
       end
 
       def finalize_scope_for_capture(scope, env, initial_txn)
@@ -406,16 +406,16 @@ module Cronitor
 
         apply_client_ip(scope, env)
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not finalize Rack scope: #{e}")
+        Monitorio.logger&.warn("Monitorio could not finalize Rack scope: #{e}")
       end
 
       def apply_client_ip(scope, env)
-        return unless Cronitor.send_default_pii
+        return unless Monitorio.send_default_pii
 
         current_user = scope.user
         return if current_user.key?('ip_address')
 
-        ip = Cronitor::Rack.extract_client_ip(env)
+        ip = Monitorio::Rack.extract_client_ip(env)
         scope.set_user(current_user.merge('ip_address' => ip)) if ip
       rescue StandardError
         nil
@@ -431,13 +431,13 @@ module Cronitor
       end
 
       def capture_if_eligible(exception)
-        return nil unless Cronitor.capture_exceptions && Cronitor.ingest_key_configured?
+        return nil unless Monitorio.capture_exceptions && Monitorio.ingest_key_configured?
         return nil if Capture.captured?(exception)
-        return nil if Cronitor.excluded_exception?(exception, check_rails_status: check_rails_status?)
+        return nil if Monitorio.excluded_exception?(exception, check_rails_status: check_rails_status?)
 
         Capture._capture_exception(exception, mechanism: mechanism_type, handled: false)
       rescue StandardError => e
-        Cronitor.logger&.warn("Cronitor could not capture Rack exception: #{e}")
+        Monitorio.logger&.warn("Monitorio could not capture Rack exception: #{e}")
         nil
       end
     end

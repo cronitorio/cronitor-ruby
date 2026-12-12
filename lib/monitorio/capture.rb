@@ -6,7 +6,7 @@ require 'rbconfig'
 require 'securerandom'
 require 'socket'
 
-module Cronitor
+module Monitorio
   module Capture
     MONITOR_TAG = 'cronitor.monitor'
     SERIES_TAG = 'cronitor.series'
@@ -45,7 +45,7 @@ module Cronitor
     # Standard library, site_ruby, vendor_ruby and the default gem directory are all under this path.
     RUBY_LIBRARY_PREFIX = "#{RbConfig::CONFIG['rubylibprefix']}#{File::SEPARATOR}"
 
-    THREAD_JOB_KEY = :cronitor_current_job
+    THREAD_JOB_KEY = :monitorio_current_job
 
     JobContext = Struct.new(:monitor, :series, :env)
 
@@ -88,7 +88,7 @@ module Cronitor
         return false if exception.nil?
         return true if marked_captured?(exception)
 
-        wrapped = Cronitor.unwrap_rails_wrapper_exception(exception)
+        wrapped = Monitorio.unwrap_rails_wrapper_exception(exception)
         !wrapped.equal?(exception) && marked_captured?(wrapped)
       rescue StandardError
         false
@@ -129,15 +129,15 @@ module Cronitor
 
       def capture_atexit_exception(exc)
         return if exc.nil?
-        return unless Cronitor.capture_exceptions
-        return unless Cronitor.ingest_key_configured?
+        return unless Monitorio.capture_exceptions
+        return unless Monitorio.ingest_key_configured?
         return if exc.is_a?(SystemExit) || exc.is_a?(SignalException)
         return if captured?(exc) || opted_out?(exc)
 
         _capture_exception(exc, level: 'fatal', mechanism: 'at_exit', handled: false)
         Ingest.flush(timeout: Ingest::ATEXIT_FLUSH_TIMEOUT)
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor could not capture an uncaught exit exception: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not capture an uncaught exit exception: #{e}")
         nil
       end
 
@@ -183,7 +183,7 @@ module Cronitor
         mark_chain_captured(exc) if event_id
         event_id
       rescue StandardError, SystemStackError => e
-        Cronitor.log_internal(:warn, "Cronitor could not capture an exception: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not capture an exception: #{e}")
         nil
       end
 
@@ -193,7 +193,7 @@ module Cronitor
         event['message'] = { 'formatted' => scrubbed_text(message, MAX_MESSAGE_LENGTH) }
         submit_event(event, {})
       rescue StandardError, SystemStackError => e
-        Cronitor.log_internal(:warn, "Cronitor could not capture a message: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not capture a message: #{e}")
         nil
       end
 
@@ -218,18 +218,18 @@ module Cronitor
         Ingest.submit_event(event) ? event['event_id'] : nil
       end
 
-      # Runs Cronitor.before_send on a finished event. Returns the event to send, or nil when the hook
+      # Runs Monitorio.before_send on a finished event. Returns the event to send, or nil when the hook
       # dropped it. A hook that fails also drops the event: an application removes data in this hook,
       # so the event must not leave without it.
       def apply_before_send(event, hint)
-        hook = Cronitor.before_send
+        hook = Monitorio.before_send
         return event if hook.nil?
 
         event_id = event['event_id']
         begin
           result = hook.call(event, hint)
         rescue StandardError, ScriptError, SystemStackError => e
-          Cronitor.log_internal(:warn, "Cronitor before_send failed, the event was dropped: #{e.class}: #{e.message}")
+          Monitorio.log_internal(:warn, "Monitorio before_send failed, the event was dropped: #{e.class}: #{e.message}")
           result = nil
         end
 
@@ -239,12 +239,12 @@ module Cronitor
         end
 
         unless result.nil? || result == false
-          Cronitor.log_internal(
+          Monitorio.log_internal(
             :warn,
-            "Cronitor before_send returned #{result.class} instead of the event Hash or nil, the event was dropped."
+            "Monitorio before_send returned #{result.class} instead of the event Hash or nil, the event was dropped."
           )
         end
-        # The automatic hooks (Cronitor.job, at_exit) must not build the event of this exception again.
+        # The automatic hooks (Monitorio.job, at_exit) must not build the event of this exception again.
         mark_captured(hint[:exception])
         nil
       end
@@ -273,7 +273,7 @@ module Cronitor
         return nil if exc.nil?
 
         unless exc.is_a?(Exception)
-          Cronitor.log_internal(:warn, "Cronitor capture_exception expects an Exception, got #{exc.class.name}")
+          Monitorio.log_internal(:warn, "Monitorio capture_exception expects an Exception, got #{exc.class.name}")
           return nil
         end
 
@@ -292,7 +292,7 @@ module Cronitor
 
       def resolve_event_environment(env)
         non_empty(env) ||
-          non_empty(Cronitor.environment) ||
+          non_empty(Monitorio.environment) ||
           rails_environment ||
           non_empty(ENV['RAILS_ENV']) ||
           non_empty(ENV['RACK_ENV'])
@@ -307,7 +307,7 @@ module Cronitor
       end
 
       def resolve_event_release
-        non_empty(Cronitor.release) ||
+        non_empty(Monitorio.release) ||
           non_empty(ENV['HEROKU_BUILD_COMMIT']) ||
           non_empty(ENV['HEROKU_SLUG_COMMIT']) ||
           non_empty(ENV['KAMAL_VERSION']) ||
@@ -315,7 +315,7 @@ module Cronitor
       end
 
       def cached_file_release
-        root = Cronitor.project_root
+        root = Monitorio.project_root
         with_mutex(@release_cache_mutex) do
           if @release_cache_computed && @release_cache_root == root
             return @release_cache_value
@@ -654,10 +654,10 @@ module Cronitor
         entries.map { |line| parse_frame(line) }
       end
 
-      # The frame of Cronitor.job itself, which sits between the caller and the block in every job backtrace.
+      # The frame of Monitorio.job itself, which sits between the caller and the block in every job backtrace.
       def job_wrapper_frame?(line)
         match = BACKTRACE_RE.match(safe_str(line))
-        !match.nil? && match[1] == Cronitor::JOB_SOURCE_FILE && /(\A|\.)job\z/.match?(match[3].to_s)
+        !match.nil? && match[1] == Monitorio::JOB_SOURCE_FILE && /(\A|\.)job\z/.match?(match[3].to_s)
       end
 
       def parse_frame(line)
@@ -708,7 +708,7 @@ module Cronitor
         return raw_path if raw_path.start_with?('<', '(')
         return expand_path(raw_path) if absolute_path?(raw_path)
 
-        root = Cronitor.project_root
+        root = Monitorio.project_root
         if root && !root.empty?
           candidate = expand_path_in(raw_path, root)
           return candidate if candidate && File.file?(candidate)
@@ -788,7 +788,7 @@ module Cronitor
         return false if gem_or_bundler_path?(raw_path) || gem_or_bundler_path?(abs_path)
         return false if abs_path.start_with?(RUBY_LIBRARY_PREFIX)
 
-        root = Cronitor.project_root
+        root = Monitorio.project_root
         if root && !root.empty?
           prefix = ensure_trailing_separator(root)
           return !abs_path[prefix.length..-1].start_with?(VENDOR_DIR_PREFIX) if abs_path.start_with?(prefix)
@@ -804,7 +804,7 @@ module Cronitor
       end
 
       def path_for_gem_check(path)
-        root = Cronitor.project_root
+        root = Monitorio.project_root
         if root && !root.empty?
           prefix = ensure_trailing_separator(root)
           return path[prefix.length..-1] if path.start_with?(prefix)
@@ -813,7 +813,7 @@ module Cronitor
       end
 
       def in_app_pattern
-        root = Cronitor.project_root
+        root = Monitorio.project_root
         if @in_app_pattern_root == root && @in_app_pattern
           return @in_app_pattern
         end
@@ -827,7 +827,7 @@ module Cronitor
       end
 
       def compute_filename(raw_path, abs_path, in_app)
-        root = Cronitor.project_root
+        root = Monitorio.project_root
         root_prefix = root && !root.empty? ? ensure_trailing_separator(root) : nil
         under_root = !root_prefix.nil? && abs_path.start_with?(root_prefix)
 

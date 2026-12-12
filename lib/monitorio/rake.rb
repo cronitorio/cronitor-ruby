@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'cronitor'
+require 'monitorio'
 
 begin
   require 'rake' unless defined?(::Rake::Application)
@@ -8,9 +8,9 @@ rescue LoadError
   nil
 end
 
-module Cronitor
+module Monitorio
   module Rake
-    CURRENT_TASK_KEY = :__cronitor_rake_task
+    CURRENT_TASK_KEY = :__monitorio_rake_task
     FAILED_TASKS_KEPT = 10
     TASK_ARGUMENTS_RE = /\[.*\z/m.freeze
 
@@ -19,7 +19,7 @@ module Cronitor
 
     module ApplicationPatch
       def display_error_message(ex)
-        Cronitor::Rake.capture_exception(ex, self)
+        Monitorio::Rake.capture_exception(ex, self)
         super
       end
     end
@@ -30,7 +30,7 @@ module Cronitor
         Thread.current[CURRENT_TASK_KEY] = name.to_s
         super
       rescue Exception => e # rubocop:disable Lint/RescueException
-        Cronitor::Rake.note_failed_task(e, name)
+        Monitorio::Rake.note_failed_task(e, name)
         raise
       ensure
         Thread.current[CURRENT_TASK_KEY] = previous
@@ -48,7 +48,7 @@ module Cronitor
           ::Rake::Task.prepend(TaskPatch)
         end
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor could not install Rake integration: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not install Rake integration: #{e}")
       end
 
       # Remembers the task whose body raised the exception. When a task invokes another task, the
@@ -66,13 +66,13 @@ module Cronitor
       end
 
       def capture_exception(exception, application = nil)
-        return nil unless Cronitor.capture_exceptions && Cronitor.ingest_key_configured?
+        return nil unless Monitorio.capture_exceptions && Monitorio.ingest_key_configured?
         return nil if exception.nil? || exception.is_a?(SystemExit) || exception.is_a?(SignalException)
         return nil if Capture.captured?(exception)
-        return nil if Cronitor.excluded_exception?(exception)
+        return nil if Monitorio.excluded_exception?(exception)
 
         task_name = resolve_task_name(exception, application)
-        event_id = Cronitor.with_scope do |scope|
+        event_id = Monitorio.with_scope do |scope|
           if task_name && !task_name.empty?
             scope.transaction = task_name
             scope.set_tag('rake_task', task_name)
@@ -80,10 +80,10 @@ module Cronitor
           Capture._capture_exception(exception, mechanism: 'rake', handled: false)
         end
 
-        Cronitor.flush(timeout: Ingest::ATEXIT_FLUSH_TIMEOUT) if event_id
+        Monitorio.flush(timeout: Ingest::ATEXIT_FLUSH_TIMEOUT) if event_id
         event_id
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor could not capture Rake exception: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not capture Rake exception: #{e}")
         nil
       end
 
@@ -119,4 +119,4 @@ module Cronitor
   end
 end
 
-Cronitor::Rake.install!
+Monitorio::Rake.install!

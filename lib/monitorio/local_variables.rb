@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
-module Cronitor
+module Monitorio
   module LocalVariables
-    TRACE_GUARD_KEY = :__cronitor_local_vars_guard
+    TRACE_GUARD_KEY = :__monitorio_local_vars_guard
     MAX_VARS = 50
     MAX_DETACH_DEPTH = 3
     MAX_DETACH_ITEMS = 10
@@ -113,7 +113,7 @@ module Cronitor
       end
 
       def sync!
-        should_enable = Cronitor.include_local_variables && Cronitor.ingest_key_configured?
+        should_enable = Monitorio.include_local_variables && Monitorio.ingest_key_configured?
         @mutex.synchronize do
           if should_enable
             @tracepoint ||= TracePoint.new(:raise) { |tp| handle_raise(tp) }
@@ -123,11 +123,11 @@ module Cronitor
           end
         end
       rescue StandardError => e
-        Cronitor.log_internal(:warn, "Cronitor could not toggle local variable capture: #{e}")
+        Monitorio.log_internal(:warn, "Monitorio could not toggle local variable capture: #{e}")
       end
 
       def for_exception(exc)
-        return nil unless Cronitor.include_local_variables
+        return nil unless Monitorio.include_local_variables
         return nil if exc.nil?
 
         entry = with_mutex(@locals_mutex) { @locals_map[exc] }
@@ -634,4 +634,4 @@ module Cronitor
   end
 end
 
-Cronitor::LocalVariables.sync!
+Monitorio::LocalVariables.sync!
