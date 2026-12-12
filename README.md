@@ -615,7 +615,7 @@ Pings and error events go to `https://ingest.monitor.io`. When a host gives no H
 
 ## Migrating from `cronitor`
 
-`monitorio` 1.0.0 is the successor to `cronitor` 6.2.0. To migrate:
+`monitorio` 6.2.0 is the successor to `cronitor` 6.2.0. To migrate:
 
 1. Replace `gem 'cronitor'` with `gem 'monitorio'` in your `Gemfile`.
 2. Replace `require 'cronitor'` (and `require 'cronitor/...'`) with `require 'monitorio'` (and `require 'monitorio/...'`).
