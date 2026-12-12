@@ -3,8 +3,9 @@
 ![Tests](https://github.com/monitor-io/monitorio-ruby/workflows/Test/badge.svg)
 [![Gem Version](https://img.shields.io/gem/v/monitorio?color=brightgreen)](https://rubygems.org/gems/monitorio)
 
+> Moved from `cronitorio/cronitor-ruby` ([`cronitor`](https://rubygems.org/gems/cronitor) on RubyGems).
 
-[Monitorio](https://monitor.io/) (formerly Monitorio) provides dead simple monitoring for cron jobs, daemons, queue workers, websites, APIs, error tracking, and anything else that can send or receive an HTTP request. The Monitorio Ruby library (`monitorio`) provides convenient access to the Monitorio API from applications written in Ruby. See our [API docs](https://monitor.io/docs/api) for detailed references on configuring monitors and sending telemetry pings.
+[Monitor.io](https://monitor.io/) provides dead simple monitoring for cron jobs, daemons, queue workers, websites, APIs, error tracking, and anything else that can send or receive an HTTP request. The Monitorio Ruby library (`monitorio`) provides convenient access to the Monitorio API from applications written in Ruby. See our [API docs](https://monitor.io/docs/api) for detailed references on configuring monitors and sending telemetry pings.
 
 In this guide:
 
