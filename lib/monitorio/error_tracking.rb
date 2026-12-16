@@ -16,7 +16,7 @@ module Monitorio
       end
 
       def headers(api_version: nil, json_body: false)
-        result = { 'User-Agent' => "monitorio-ruby-#{Monitorio::VERSION}" }
+        result = { 'User-Agent' => Monitorio::USER_AGENT }
         result['Content-Type'] = 'application/json' if json_body
         version = api_version || Monitorio.api_version
         result['Cronitor-Version'] = version if version
