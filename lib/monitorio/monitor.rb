@@ -17,7 +17,7 @@ module Monitorio
     module Headers
       JSON = {
         'Content-Type': 'application/json',
-        'User-Agent': "monitorio-ruby-#{Monitorio::VERSION}",
+        'User-Agent': Monitorio::USER_AGENT,
         'Cronitor-Version': Monitorio.api_version
       }.freeze
       YAML = JSON.merge({

@@ -75,7 +75,7 @@ module Monitorio
         {
           'Content-Type' => 'application/x-sentry-envelope',
           'Content-Encoding' => 'gzip',
-          'User-Agent' => SDK_NAME,
+          'User-Agent' => Monitorio::USER_AGENT,
           'X-Sentry-Auth' => auth_header(ingest_key)
         }
       end

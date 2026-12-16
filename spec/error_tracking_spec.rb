@@ -437,7 +437,7 @@ RSpec.describe 'Monitorio Error Tracking' do
 
       expect(captured_req.headers['Content-Type']).to eq('application/x-sentry-envelope')
       expect(captured_req.headers['Content-Encoding']).to eq('gzip')
-      expect(captured_req.headers['User-Agent']).to eq('monitorio-ruby')
+      expect(captured_req.headers['User-Agent']).to eq(Monitorio::USER_AGENT)
       expect(captured_req.headers['X-Sentry-Auth']).to eq(
         "Sentry sentry_key=ing_test123, sentry_version=7, sentry_client=monitorio-ruby/#{Monitorio::VERSION}"
       )
