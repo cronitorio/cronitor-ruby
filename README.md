@@ -1,3 +1,13 @@
+<p>
+  <a href="https://monitor.io">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://cdn.cronitor.io/static/img/monitorio-logo-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="https://cdn.cronitor.io/static/img/monitorio-logo-light.svg">
+      <img alt="Monitor.io" src="https://cdn.cronitor.io/static/img/monitorio-logo-light.svg" width="222" height="28">
+    </picture>
+  </a>
+</p>
+
 # Monitorio Ruby Library
 
 ![Tests](https://github.com/monitor-io/monitorio-ruby/workflows/Test/badge.svg)
@@ -5,7 +15,7 @@
 
 > Moved from `cronitorio/cronitor-ruby` ([`cronitor`](https://rubygems.org/gems/cronitor) on RubyGems).
 
-[Monitor.io](https://monitor.io/) provides dead simple monitoring for cron jobs, daemons, queue workers, websites, APIs, error tracking, and anything else that can send or receive an HTTP request. The Monitorio Ruby library (`monitorio`) provides convenient access to the Monitorio API from applications written in Ruby. See our [API docs](https://monitor.io/docs/api) for detailed references on configuring monitors and sending telemetry pings.
+[Monitor.io](https://monitor.io/) is production monitoring for developers and their agents — error tracking, cron and background job monitoring, uptime checks, heartbeats, web analytics, and status pages in one tool. Use the Ruby SDK (`monitorio`) to capture errors, monitor background jobs and scheduled tasks, send custom telemetry, and configure monitors via the API. See the [Monitor.io docs](https://monitor.io/docs) for full reference guides.
 
 In this guide:
 
